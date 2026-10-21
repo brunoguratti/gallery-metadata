@@ -54,6 +54,9 @@ class Worker:
         reset = self.store.reset_processing()
         if reset:
             log.info("reset %s interrupted processing row(s)", reset)
+        interrupted = self.store.close_open_runs()
+        if interrupted:
+            log.info("closed %s run row(s) left open by a previous process", interrupted)
         self.state.running = True
         self._thread = threading.Thread(target=self._loop, name="gallery-metadata", daemon=True)
         self._thread.start()

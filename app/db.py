@@ -138,6 +138,22 @@ class Store:
             )
             return result.rowcount or 0
 
+    def close_open_runs(self) -> int:
+        """Finish run rows a previous process left open.
+
+        A drain killed mid-flight (a container recreate, a crash) never reaches its
+        ``finish_run``, so the row keeps ``finished_at`` NULL and the console shows a
+        job that is still running. A fresh process has nothing in flight, so any open
+        row is stale by definition.
+        """
+        with self.pool.connection() as conn:
+            result = conn.execute(
+                "UPDATE runs SET finished_at = now(), "
+                "detail = detail || '{\"interrupted\": true}'::jsonb "
+                "WHERE finished_at IS NULL"
+            )
+            return result.rowcount or 0
+
     # -- queue -------------------------------------------------------------
     def claim(self, *, max_attempts: int) -> dict[str, Any] | None:
         with self.pool.connection() as conn, conn.transaction():
