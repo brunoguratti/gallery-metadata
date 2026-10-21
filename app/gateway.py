@@ -62,6 +62,14 @@ class GatewayClient:
         except ValueError as exc:
             raise GatewayError("gateway returned non-JSON") from exc
 
+    def embed_texts(self, texts: list[str], *, model: str | None = None) -> list[list[float]]:
+        """One /v1/embeddings call, used to keep the tag vocabulary stable."""
+        model = model or config.settings.embed_model
+        if not model:
+            raise GatewayError("GALLERY_EMBED_MODEL is not configured")
+        data = self._post("/v1/embeddings", {"model": model, "input": texts})
+        return [item.get("embedding") or [] for item in (data.get("data") or [])]
+
     def describe_image(self, image_bytes: bytes, *, note: str = "", model: str | None = None) -> str:
         model = model or config.settings.vision_model
         if not model:

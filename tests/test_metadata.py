@@ -57,6 +57,21 @@ class MetadataTests(unittest.TestCase):
             "exif",
         )
 
+    def test_prompt_includes_vocabulary_and_rules(self) -> None:
+        messages = metadata.build_analysis_messages(
+            {"type": "IMAGE", "originalFileName": "x.jpg"},
+            caption="A dog in a park.",
+            transcript=None,
+            language="en",
+            max_chars=200,
+            max_tags=8,
+            max_transcript_chars=1000,
+            vocabulary=["dog", "park", "ball"],
+        )
+        user = messages[1]["content"]
+        self.assertIn("dog, park, ball", user)
+        self.assertIn("Reuse the supplied vocabulary", messages[0]["content"])
+
     def test_prompt_carries_context_and_language(self) -> None:
         messages = metadata.build_analysis_messages(
             {

@@ -53,3 +53,22 @@ CREATE TABLE IF NOT EXISTS runs (
 );
 
 CREATE INDEX IF NOT EXISTS runs_started_idx ON runs (started_at DESC);
+
+-- Flat tag vocabulary, kept stable with embeddings. A new model suggestion that
+-- is close enough to an existing tag becomes that tag instead of a variant.
+CREATE TABLE IF NOT EXISTS tag_vocabulary (
+    name       text PRIMARY KEY,
+    vector     jsonb,
+    model      text,
+    uses       int NOT NULL DEFAULT 0,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- Human/previous spellings mapped onto a canonical tag name.
+CREATE TABLE IF NOT EXISTS tag_aliases (
+    alias      text PRIMARY KEY,
+    canonical  text NOT NULL,
+    origin     text NOT NULL DEFAULT 'ai',
+    created_at timestamptz NOT NULL DEFAULT now()
+);

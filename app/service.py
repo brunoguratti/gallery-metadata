@@ -13,18 +13,13 @@ from .db import Store
 from .gateway import GatewayClient, GatewayError
 from .immich import ImmichClient, ImmichError
 from .media import extract_audio
+from .tagvocab import TagVocabulary
 
 log = logging.getLogger("gallery-metadata.service")
 
 
 class ServiceError(RuntimeError):
     pass
-
-
-@dataclass(frozen=True)
-class TagRef:
-    tag_id: str
-    value: str
 
 
 @dataclass
@@ -42,106 +37,12 @@ class Outcome:
     skip_reason: str | None = None
 
 
-class TagResolver:
-    """Find or create the ``AI`` tag tree and attach tags without removing others."""
-
-    def __init__(self, store: Store, immich: ImmichClient) -> None:
-        self.store = store
-        self.immich = immich
-        self._tags: list[dict[str, Any]] | None = None
-
-    def _load(self, *, force: bool = False) -> list[dict[str, Any]]:
-        if self._tags is None or force:
-            self._tags = self.immich.list_tags()
-        return self._tags
-
-    @staticmethod
-    def _find(tags: list[dict[str, Any]], value: str) -> dict[str, Any] | None:
-        wanted = value.casefold()
-        for tag in tags:
-            if str(tag.get("value") or "").casefold() == wanted:
-                return tag
-        return None
-
-    def _ensure_parent(self) -> TagRef:
-        parent = config.settings.tag_parent
-        cached = self.store.tag_cache_get(parent)
-        if cached:
-            return TagRef(cached, parent)
-
-        found = self._find(self._load(), parent)
-        if found:
-            ref = TagRef(str(found["id"]), str(found.get("value") or parent))
-            self.store.tag_cache_put(parent, ref.tag_id)
-            return ref
-
-        try:
-            created = self.immich.create_tag(parent, color=config.settings.tag_color)
-        except ImmichError as exc:
-            if exc.status not in {400, 409}:
-                raise
-            found = self._find(self._load(force=True), parent)
-            if not found:
-                raise
-            created = found
-        ref = TagRef(str(created["id"]), str(created.get("value") or parent))
-        self.store.tag_cache_put(parent, ref.tag_id)
-        return ref
-
-    def _ensure_child(self, parent: TagRef, name: str) -> TagRef:
-        path = f"{parent.value}/{name}"
-        cached = self.store.tag_cache_get(path)
-        if cached:
-            return TagRef(cached, path)
-
-        found = self._find(self._load(), path)
-        if found:
-            ref = TagRef(str(found["id"]), str(found.get("value") or path))
-            self.store.tag_cache_put(path, ref.tag_id)
-            return ref
-
-        try:
-            created = self.immich.create_tag(name, parent_id=parent.tag_id, color=config.settings.tag_color)
-        except ImmichError as exc:
-            if exc.status not in {400, 409}:
-                raise
-            found = self._find(self._load(force=True), path)
-            if not found:
-                raise
-            created = found
-        ref = TagRef(str(created["id"]), str(created.get("value") or path))
-        self.store.tag_cache_put(path, ref.tag_id)
-        return ref
-
-    def apply(self, asset_id: str, tags: list[str]) -> list[str]:
-        tags = metadata.sanitize_tags(tags, limit=config.settings.max_tags)
-        if not tags:
-            return []
-
-        def resolve() -> list[TagRef]:
-            parent = self._ensure_parent()
-            return [self._ensure_child(parent, tag) for tag in tags]
-
-        try:
-            refs = resolve()
-            self.immich.tag_assets(asset_id, [ref.tag_id for ref in refs])
-        except ImmichError:
-            # A cached id can survive a tag delete or rename in Immich. Reload
-            # once, recreate/find the tree, and retry the attach.
-            log.warning("tag attach failed for %s; clearing tag cache and retrying", asset_id)
-            self._tags = None
-            self.store.tag_cache_clear()
-            refs = resolve()
-            self.immich.tag_assets(asset_id, [ref.tag_id for ref in refs])
-        return [tag for tag in tags]
-
-
 class MetadataService:
     def __init__(self, store: Store, immich: ImmichClient, gateway: GatewayClient) -> None:
         self.store = store
         self.immich = immich
         self.gateway = gateway
-        self.tags = TagResolver(store, immich)
+        self.tags = TagVocabulary(store, immich, gateway)
 
     def _visual_caption(self, asset: dict[str, Any]) -> tuple[str | None, str | None]:
         asset_id = str(asset["id"])
@@ -237,6 +138,7 @@ class MetadataService:
 
         raw_text = ""
         try:
+            vocabulary = self.tags.vocabulary_for_prompt()
             messages = metadata.build_analysis_messages(
                 asset,
                 caption=caption,
@@ -245,6 +147,7 @@ class MetadataService:
                 max_chars=config.settings.description_max_chars,
                 max_tags=config.settings.max_tags,
                 max_transcript_chars=config.settings.max_transcript_chars,
+                vocabulary=vocabulary,
             )
             raw_text = self.gateway.chat_text(messages)
         except GatewayError as exc:

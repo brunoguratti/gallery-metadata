@@ -59,12 +59,18 @@ class Settings:
     whisper_beam: int = max(1, _int("WHISPER_BEAM", 1))
     whisper_vad: bool = _bool("WHISPER_VAD", True)
 
-    tag_parent: str = _env("GALLERY_TAG_PARENT", "AI")
+    tag_parent: str = _env("GALLERY_TAG_PARENT", "")
     tag_color: str = _env("GALLERY_TAG_COLOR", "#8b5cf6")
     max_tags: int = max(1, min(20, _int("GALLERY_MAX_TAGS", 8)))
     description_max_chars: int = max(80, min(1000, _int("GALLERY_DESCRIPTION_MAX_CHARS", 240)))
     auto_description: bool = _bool("GALLERY_AUTO_DESCRIPTION", True)
     auto_tags: bool = _bool("GALLERY_AUTO_TAGS", True)
+
+    # Embedding-based tag vocabulary: a new suggestion at/above the threshold is
+    # mapped onto an existing tag instead of creating a variant ("dogs" -> "dog").
+    embed_model: str = _env("GALLERY_EMBED_MODEL", "nomic-embed-text")
+    tag_match_threshold: float = min(0.99, max(0.5, _float("GALLERY_TAG_MATCH_THRESHOLD", 0.84)))
+    tag_vocabulary_limit: int = max(10, min(200, _int("GALLERY_TAG_VOCABULARY_LIMIT", 80)))
 
     worker_enabled: bool = _bool("GALLERY_WORKER_ENABLED", True)
     auto_drain: bool = _bool("GALLERY_AUTO_DRAIN", False)

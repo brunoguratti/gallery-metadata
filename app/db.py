@@ -6,6 +6,7 @@ the only cross-service writes are Immich API calls.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import time
@@ -305,6 +306,86 @@ class Store:
     def get_asset(self, asset_id: str) -> dict[str, Any] | None:
         with self.pool.connection() as conn:
             return conn.execute("SELECT * FROM assets WHERE asset_id = %s", (asset_id,)).fetchone()
+
+    # -- tag vocabulary ----------------------------------------------------
+    def alias_map(self) -> dict[str, str]:
+        with self.pool.connection() as conn:
+            rows = conn.execute("SELECT alias, canonical FROM tag_aliases").fetchall()
+        return {row["alias"]: row["canonical"] for row in rows}
+
+    def alias_put(self, alias: str, canonical: str, *, origin: str = "ai") -> None:
+        with self.pool.connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO tag_aliases (alias, canonical, origin) VALUES (%s, %s, %s)
+                ON CONFLICT (alias) DO UPDATE SET canonical = EXCLUDED.canonical
+                """,
+                (alias, canonical, origin),
+            )
+
+    def vocabulary_embeddings(self) -> dict[str, list[float]]:
+        with self.pool.connection() as conn:
+            rows = conn.execute(
+                "SELECT name, vector FROM tag_vocabulary WHERE vector IS NOT NULL"
+            ).fetchall()
+        out: dict[str, list[float]] = {}
+        for row in rows:
+            vector = row["vector"]
+            if isinstance(vector, str):
+                try:
+                    vector = json.loads(vector)
+                except (TypeError, ValueError):
+                    vector = None
+            if isinstance(vector, list) and vector:
+                out[row["name"]] = vector
+        return out
+
+    def vocabulary_upsert(self, name: str, vector: list[float] | None, model: str | None) -> None:
+        with self.pool.connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO tag_vocabulary (name, vector, model) VALUES (%s, %s, %s)
+                ON CONFLICT (name) DO UPDATE SET
+                    vector = COALESCE(EXCLUDED.vector, tag_vocabulary.vector),
+                    model = COALESCE(EXCLUDED.model, tag_vocabulary.model),
+                    updated_at = now()
+                """,
+                (name, Jsonb(vector) if vector else None, model),
+            )
+
+    def vocabulary_bump(self, name: str) -> None:
+        with self.pool.connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO tag_vocabulary (name, uses) VALUES (%s, 1)
+                ON CONFLICT (name) DO UPDATE SET uses = tag_vocabulary.uses + 1, updated_at = now()
+                """,
+                (name,),
+            )
+
+    def tag_usage_counts(self, *, limit: int = 200) -> list[dict[str, Any]]:
+        with self.pool.connection() as conn:
+            return conn.execute(
+                """
+                SELECT value AS name, count(*)::int AS count
+                FROM assets, jsonb_array_elements_text(assets.tags) AS value
+                GROUP BY value ORDER BY count DESC, value LIMIT %s
+                """,
+                (limit,),
+            ).fetchall()
+
+    def assets_with_tags(self) -> list[dict[str, Any]]:
+        with self.pool.connection() as conn:
+            return conn.execute(
+                "SELECT asset_id, tags FROM assets WHERE jsonb_array_length(tags) > 0"
+            ).fetchall()
+
+    def set_asset_tags(self, asset_id: str, tags: list[str]) -> None:
+        with self.pool.connection() as conn:
+            conn.execute(
+                "UPDATE assets SET tags = %s, updated_at = now() WHERE asset_id = %s",
+                (Jsonb(tags), asset_id),
+            )
 
     # -- tag cache ---------------------------------------------------------
     def tag_cache_get(self, name: str) -> str | None:

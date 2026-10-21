@@ -177,3 +177,11 @@ class ImmichClient:
             "/api/tags/assets",
             json={"assetIds": [asset_id], "tagIds": tag_ids},
         )
+
+    def untag_assets(self, tag_id: str, asset_ids: list[str]) -> None:
+        if not asset_ids:
+            return
+        self._request("DELETE", f"/api/tags/{tag_id}/assets", json={"ids": asset_ids})
+
+    def delete_tag(self, tag_id: str) -> None:
+        self._request("DELETE", f"/api/tags/{tag_id}")

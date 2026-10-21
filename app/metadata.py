@@ -14,11 +14,15 @@ from typing import Any, Iterable
 STOP_TAGS = {
     "ai",
     "asset",
+    "atmosphere",
     "clip",
     "image",
+    "moment",
     "photo",
     "photograph",
+    "photography",
     "picture",
+    "scene",
     "screenshot",
     "video",
 }
@@ -192,6 +196,7 @@ def build_analysis_messages(
     max_chars: int,
     max_tags: int,
     max_transcript_chars: int,
+    vocabulary: list[str] | None = None,
 ) -> list[dict[str, str]]:
     language_label = analysis_language(language)
     notes = [
@@ -214,6 +219,11 @@ def build_analysis_messages(
         transcript_text = transcript_text[:max_transcript_chars].rsplit(" ", 1)[0] + "…"
 
     user = "\n".join(notes)
+    if vocabulary:
+        user += (
+            "\n\nThis library's existing tag vocabulary — reuse a tag from this list whenever one fits:\n"
+            + ", ".join(vocabulary)
+        )
     user += "\n\nVisual caption:\n" + ((caption or "").strip() or "(none)")
     user += "\n\nTranscript:\n" + (transcript_text or "(none)")
 
@@ -222,11 +232,12 @@ def build_analysis_messages(
         "Return exactly one JSON object and nothing else, with this shape: "
         '{"description": "one or two plain sentences", "tags": ["lowercase", "short", "labels"]}. '
         f"Write the description in {language_label}, at most {max_chars} characters. "
-        f"Give at most {max_tags} tags. Tags must be reusable nouns or short phrases about "
-        "objects, activities, places, or named people already present in the input. "
+        f"Give at most {max_tags} tags. Tags must be lowercase singular nouns or 1-2 word concepts "
+        "about objects, activities, places, or named people already present in the input. "
+        "Reuse the supplied vocabulary aggressively and only invent a tag when nothing there fits. "
+        "Never use words like photo, photography, image, scene, atmosphere, moment, video or screenshot. "
         "Never invent names, locations, or events. Never mention AI, models, or that the text "
-        "was generated. Do not use slashes in tags. Prefer concrete details over generic words "
-        "such as photo, image, video, or screenshot."
+        "was generated. Do not use slashes in tags."
     )
     return [
         {"role": "system", "content": system},
