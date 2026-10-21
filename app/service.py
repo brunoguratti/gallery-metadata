@@ -284,6 +284,7 @@ class MetadataService:
         out.metadata["models"] = {
             "vision": config.settings.vision_model if caption else None,
             "tags": config.settings.tag_model,
-            "whisper": config.settings.whisper_model if transcript else None,
+            # A silent clip still runs Whisper and reports a language; record it.
+            "whisper": config.settings.whisper_model if (transcript or out.transcript_language) else None,
         }
         return out
