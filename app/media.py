@@ -12,8 +12,36 @@ class MediaError(RuntimeError):
     pass
 
 
+def has_audio_stream(source: Path, *, timeout: int = 30) -> bool:
+    """True when the file has at least one audio stream.
+
+    Probing first keeps a silent video (common for phone clips with the mic off)
+    from turning into a confusing ffmpeg "matches no streams" error.
+    """
+    command = [
+        "ffprobe",
+        "-v",
+        "error",
+        "-select_streams",
+        "a",
+        "-show_entries",
+        "stream=index",
+        "-of",
+        "csv=p=0",
+        str(source),
+    ]
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=timeout, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        # Let ffmpeg make the final call; it has the better error message.
+        return True
+    return result.returncode == 0 and bool(result.stdout.strip())
+
+
 def extract_audio(source: Path, destination: Path, *, timeout: int | None = None) -> bool:
     """Extract a 16 kHz mono wav. Returns False when the file has no audio track."""
+    if not has_audio_stream(source):
+        return False
     destination.parent.mkdir(parents=True, exist_ok=True)
     command = [
         "ffmpeg",
