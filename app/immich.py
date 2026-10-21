@@ -74,9 +74,10 @@ class ImmichClient:
     def ping(self) -> bool:
         try:
             response = self._client.get(f"{self.base_url}/api/server/ping", timeout=4.0)
-            return response.status_code < 400 and response.text.strip().strip('"') == "pong"
         except httpx.HTTPError:
             return False
+        # Immich answers {"res":"pong"}; older versions answer plain "pong".
+        return response.status_code < 400 and "pong" in response.text.lower()
 
     def get_asset(self, asset_id: str) -> dict[str, Any]:
         return self._request("GET", f"/api/assets/{asset_id}").json()

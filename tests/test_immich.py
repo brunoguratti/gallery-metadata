@@ -9,6 +9,24 @@ from app.immich import ImmichClient, ImmichError
 
 
 class ImmichClientTests(unittest.TestCase):
+    def test_ping_accepts_immich_json(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json={"res": "pong"})
+
+        http = httpx.Client(transport=httpx.MockTransport(handler), base_url="http://immich")
+        client = ImmichClient("http://immich", "secret", client=http)
+        self.assertTrue(client.ping())
+        client.close()
+
+    def test_ping_false_when_down(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(503, text="down")
+
+        http = httpx.Client(transport=httpx.MockTransport(handler), base_url="http://immich")
+        client = ImmichClient("http://immich", "secret", client=http)
+        self.assertFalse(client.ping())
+        client.close()
+
     def test_search_pagination_and_api_key(self) -> None:
         seen_pages: list[int] = []
 
