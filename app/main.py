@@ -177,6 +177,7 @@ def status() -> dict[str, Any]:
             "tag_parent": config.settings.tag_parent,
             "auto_description": config.settings.auto_description,
             "auto_tags": config.settings.auto_tags,
+            "auto_drain": config.settings.auto_drain,
             "sync_interval_seconds": config.settings.sync_interval_seconds,
             "max_video_seconds": config.settings.max_video_seconds,
             "max_attempts": config.settings.max_attempts,

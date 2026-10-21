@@ -84,7 +84,10 @@ The deployment assets live in `home-platform`:
    ```
 
 The service stays healthy but idle until both the Immich API key and the gateway
-token are present. `/api/status` says which one is missing.
+token are present. `/api/status` says which one is missing. Discovery runs every
+six hours, but processing is on demand: the nightly scheduler job calls
+`/api/run?limit=200`, and you can trigger a batch yourself. Set
+`GALLERY_AUTO_DRAIN=1` to keep processing while work remains.
 
 ## API
 
@@ -135,6 +138,7 @@ full list. The important ones:
 | `GALLERY_TAG_PARENT` | `AI` | parent tag for generated tags |
 | `GALLERY_MAX_VIDEO_SECONDS` | `3600` | `0` disables the transcript cap |
 | `GALLERY_SYNC_INTERVAL_SECONDS` | `21600` | periodic discovery for new uploads |
+| `GALLERY_AUTO_DRAIN` | `0` | `1` keeps processing while work remains; `0` only runs on the nightly job/manual `/api/run` |
 | `WHISPER_MODEL` | `small` | cached in the `gallery_metadata_models` volume |
 
 ## Development

@@ -46,6 +46,7 @@ class Worker:
         self._wake = threading.Event()
         self._lock = threading.Lock()
         self._sync_requested = False
+        self._run_requested = False
         self._run_limit: int | None = None
 
     # -- public controls ---------------------------------------------------
@@ -74,6 +75,7 @@ class Worker:
 
     def request_run(self, limit: int | None = None) -> None:
         with self._lock:
+            self._run_requested = True
             self._run_limit = limit
         self._wake.set()
 
@@ -113,6 +115,8 @@ class Worker:
             with self._lock:
                 sync_requested = self._sync_requested
                 self._sync_requested = False
+                run_requested = self._run_requested
+                self._run_requested = False
                 run_limit = self._run_limit
                 self._run_limit = None
 
@@ -127,13 +131,15 @@ class Worker:
                     self.state.last_sync_error = f"{type(exc).__name__}: {exc}"
                     log.exception("asset discovery failed")
 
-            claimed = self.drain(run_limit or config.settings.batch_size)
-            if claimed == 0:
-                self._sleep(config.settings.poll_seconds)
+            # Discovery is periodic, but processing is deliberately on-demand:
+            # the nightly scheduler job and the manual /api/run endpoint ask for
+            # a batch, so Immich ML and Whisper are not fighting all night.
+            # GALLERY_AUTO_DRAIN=1 restores a continuously draining worker.
+            if run_requested or config.settings.auto_drain:
+                claimed = self.drain(run_limit or config.settings.batch_size)
+                self._sleep(config.settings.poll_seconds if claimed == 0 else min(5, config.settings.poll_seconds))
             else:
-                # Yield briefly between batches so Immich ML gets CPU and the
-                # queue does not spin. One asset at a time is still the rule.
-                self._sleep(min(5, config.settings.poll_seconds))
+                self._sleep(config.settings.poll_seconds)
 
     # -- work --------------------------------------------------------------
     def sync(self) -> dict[str, int]:

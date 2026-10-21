@@ -67,6 +67,7 @@ class Settings:
     auto_tags: bool = _bool("GALLERY_AUTO_TAGS", True)
 
     worker_enabled: bool = _bool("GALLERY_WORKER_ENABLED", True)
+    auto_drain: bool = _bool("GALLERY_AUTO_DRAIN", False)
     sync_interval_seconds: int = max(300, _int("GALLERY_SYNC_INTERVAL_SECONDS", 21600))
     startup_delay_seconds: int = max(0, _int("GALLERY_STARTUP_DELAY_SECONDS", 30))
     batch_size: int = max(1, min(500, _int("GALLERY_BATCH_SIZE", 25)))
