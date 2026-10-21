@@ -119,13 +119,14 @@ class ServiceTests(unittest.TestCase):
         service = MetadataService(
             store,
             immich,
-            FakeGateway('{"description":"A family in a park.","tags":["park"]}'),
+            FakeGateway('{"description":"Generated","tags":["park"]}'),
         )
         outcome = service.process({"asset_id": "asset-1", "description_written": None})
         self.assertEqual(outcome.status, "done")
-        self.assertEqual(outcome.description_written, "A family in a park.")
+        # Description now comes from the caption (via FakeGateway.describe_image -> "A family walking through a park.")
+        self.assertEqual(outcome.description_written, "A family walking through a park.")
         self.assertEqual(outcome.tags, ["park"])
-        self.assertEqual(immich.updated, [("asset-1", "A family in a park.")])
+        self.assertEqual(immich.updated, [("asset-1", "A family walking through a park.")])
         # Existing flat tag reused, no "AI/" prefix.
         self.assertEqual(immich.attached[0][1], ["tag-park"])
         self.assertEqual(immich.created, [])

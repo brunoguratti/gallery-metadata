@@ -136,6 +136,12 @@ class MetadataService:
         if not caption and not transcript:
             raise ServiceError("no visual caption or transcript was produced")
 
+        # Use the rich caption as the primary description, LLM only for tags
+        # Clean up the caption for use as description
+        description = metadata.clamp_text(caption, config.settings.description_max_chars)
+        out.visual_caption = caption
+
+        # LLM only for tags (and transcript integration for videos)
         raw_text = ""
         try:
             messages = metadata.build_analysis_messages(
@@ -143,7 +149,6 @@ class MetadataService:
                 caption=caption,
                 transcript=transcript,
                 language=runtime.get_str("ai_language", config.settings.ai_language),
-                max_chars=config.settings.description_max_chars,
                 max_tags=runtime.get_int("max_tags", config.settings.max_tags),
                 max_transcript_chars=config.settings.max_transcript_chars,
             )
@@ -152,13 +157,14 @@ class MetadataService:
             log.warning("analysis model failed for %s: %s", asset_id, exc)
             out.metadata["tag_model_error"] = f"{type(exc).__name__}: {exc}"
 
-        description, tags = metadata.normalise_analysis(
+        # Only extract tags from model output; keep the rich caption as description
+        _, tags = metadata.normalise_analysis(
             metadata.parse_model_json(raw_text),
             caption=caption,
             max_chars=config.settings.description_max_chars,
             max_tags=runtime.get_int("max_tags", config.settings.max_tags),
         )
-        out.generated_description = description or None
+        out.generated_description = description
         out.tags = tags
 
         if runtime.get_bool("auto_tags", config.settings.auto_tags) and tags:

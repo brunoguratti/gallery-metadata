@@ -12,11 +12,11 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any, Literal
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from . import config, runtime
+from . import config, runtime, visual
 from .db import Store
 from .gateway import GatewayClient
 from .immich import ImmichClient, ImmichError
@@ -107,6 +107,13 @@ class RequeueRequest(BaseModel):
     window: Literal["24h", "7d", "30d", "all"] = "24h"
     limit: int | None = Field(default=None, ge=1, le=2000)
     sync: bool = False
+
+
+class VisualSearchRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=500)
+    language: str | None = Field(default=None, max_length=16)
+    threshold: float | None = Field(default=None, ge=0.1, le=1.2)
+    limit: int | None = Field(default=None, ge=1, le=100)
 
 
 class AssetActionRequest(BaseModel):
@@ -275,6 +282,31 @@ def requeue(request: RequeueRequest | None = None) -> dict[str, Any]:
         "requeued": count,
         "limit": request.limit,
     }
+
+
+@app.post("/api/visual-search")
+def visual_search(request: VisualSearchRequest) -> dict[str, Any]:
+    """Score a text query against Immich's CLIP vectors and cut weak matches."""
+    try:
+        return visual.search(
+            request.query,
+            language=request.language,
+            threshold=request.threshold,
+            limit=request.limit,
+        )
+    except visual.VisualSearchError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.get("/api/visual-search/thumbnail/{asset_id}")
+def visual_thumbnail(asset_id: str) -> Response:
+    if immich is None:
+        raise HTTPException(status_code=503, detail="immich client is not ready")
+    try:
+        image = immich.thumbnail(asset_id)
+    except ImmichError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return Response(content=image, media_type="image/jpeg")
 
 
 @app.post("/api/pause")

@@ -104,6 +104,8 @@ The service is **not** published by Caddy. It is reachable only inside
 | `POST` | `/api/sync` | Discover new Immich assets now |
 | `POST` | `/api/run?limit=200` | Sync (by default) and drain up to `limit` assets |
 | `POST` | `/api/requeue` | Requeue by window: `{"window": "24h" \| "7d" \| "30d" \| "all"}` |
+| `POST` | `/api/visual-search` | Thresholded visual search over Immich's CLIP vectors |
+| `GET` | `/api/visual-search/thumbnail/{id}` | Preview thumbnail for a visual-search result |
 | `POST` | `/api/pause` / `/api/resume` | Pause between assets; an in-flight asset finishes |
 | `GET` | `/api/assets?status=failed` | Inspect queue rows |
 | `GET` | `/api/assets/{id}` | Inspect one row, including the full transcript |
@@ -142,6 +144,8 @@ full list. The important ones:
 | `GALLERY_TAG_PARENT` | *(empty)* | tags are flat; leave empty |
 | `GALLERY_EMBED_MODEL` | `nomic-embed-text` | keeps the tag vocabulary stable |
 | `GALLERY_TAG_MATCH_THRESHOLD` | `0.84` | cosine at/above which a suggestion reuses a tag |
+| `GALLERY_IMMICH_DB_DSN` | — | read-only Immich DSN for Visual search (`gallery_search_ro`) |
+| `GALLERY_VISUAL_THRESHOLD` | `0.90` | visual-search cosine-distance cutoff (lower = tighter) |
 | `GALLERY_MAX_VIDEO_SECONDS` | `3600` | `0` disables the transcript cap |
 | `GALLERY_SYNC_INTERVAL_SECONDS` | `21600` | periodic discovery for new uploads |
 | `GALLERY_AUTO_DRAIN` | `0` | `1` keeps processing while work remains; `0` only runs on the nightly job/manual `/api/run` |

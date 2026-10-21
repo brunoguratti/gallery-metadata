@@ -70,7 +70,6 @@ class MetadataTests(unittest.TestCase):
             caption="A girl on a swing.",
             transcript=None,
             language="pt-br",
-            max_chars=240,
             max_tags=6,
             max_transcript_chars=1000,
         )

@@ -88,5 +88,13 @@ class Settings:
     download_timeout_seconds: float = max(30.0, _float("GALLERY_DOWNLOAD_TIMEOUT_SECONDS", 900))
     gateway_timeout_seconds: float = max(10.0, _float("GALLERY_GATEWAY_TIMEOUT_SECONDS", 180))
 
+    # Visual search: read Immich's CLIP vectors read-only and score them here so
+    # the console can show a thresholded, ranked list with scores.
+    immich_db_dsn: str = _env("GALLERY_IMMICH_DB_DSN")
+    visual_ml_url: str = _env("GALLERY_VISUAL_ML_URL", "http://immich-machine-learning:3003").rstrip("/")
+    visual_model: str = _env("GALLERY_VISUAL_MODEL", "ViT-B-32__openai")
+    visual_threshold: float = min(1.2, max(0.1, _float("GALLERY_VISUAL_THRESHOLD", 0.90)))
+    visual_limit: int = max(1, min(200, _int("GALLERY_VISUAL_LIMIT", 24)))
+
 
 settings = Settings()
