@@ -1,0 +1,85 @@
+"""Runtime configuration for the gallery metadata worker.
+
+Every value comes from the environment provided by ``compose/gallery/metadata.env``.
+The defaults are deliberately conservative: one job at a time, a small local
+Whisper model, and no writes to Immich until an API key and AI token exist.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+
+
+def _env(name: str, default: str = "") -> str:
+    return os.environ.get(name, default).strip()
+
+
+def _int(name: str, default: int) -> int:
+    raw = _env(name)
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        return default
+
+
+def _float(name: str, default: float) -> float:
+    raw = _env(name)
+    if not raw:
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        return default
+
+
+def _bool(name: str, default: bool) -> bool:
+    raw = _env(name).lower()
+    if not raw:
+        return default
+    return raw in {"1", "true", "yes", "on"}
+
+
+@dataclass(frozen=True)
+class Settings:
+    immich_url: str = _env("IMMICH_URL", "http://immich-server:2283").rstrip("/")
+    immich_api_key: str = _env("GALLERY_METADATA_IMMICH_API_KEY")
+    db_dsn: str = _env("GALLERY_METADATA_DB_DSN")
+
+    ai_gateway_url: str = _env("AI_GATEWAY_URL", "http://ai-gateway:8080").rstrip("/")
+    ai_gateway_token: str = _env("GALLERY_AI_GATEWAY_TOKEN")
+    vision_model: str = _env("GALLERY_VISION_MODEL", "moondream")
+    tag_model: str = _env("GALLERY_TAG_MODEL", "llama3.2:3b")
+    ai_language: str = _env("GALLERY_AI_LANGUAGE", "en")
+
+    whisper_model: str = _env("WHISPER_MODEL", "small")
+    whisper_language: str = _env("WHISPER_LANGUAGE")
+    whisper_beam: int = max(1, _int("WHISPER_BEAM", 1))
+    whisper_vad: bool = _bool("WHISPER_VAD", True)
+
+    tag_parent: str = _env("GALLERY_TAG_PARENT", "AI")
+    tag_color: str = _env("GALLERY_TAG_COLOR", "#8b5cf6")
+    max_tags: int = max(1, min(20, _int("GALLERY_MAX_TAGS", 8)))
+    description_max_chars: int = max(80, min(1000, _int("GALLERY_DESCRIPTION_MAX_CHARS", 240)))
+    auto_description: bool = _bool("GALLERY_AUTO_DESCRIPTION", True)
+    auto_tags: bool = _bool("GALLERY_AUTO_TAGS", True)
+
+    worker_enabled: bool = _bool("GALLERY_WORKER_ENABLED", True)
+    sync_interval_seconds: int = max(300, _int("GALLERY_SYNC_INTERVAL_SECONDS", 21600))
+    startup_delay_seconds: int = max(0, _int("GALLERY_STARTUP_DELAY_SECONDS", 30))
+    batch_size: int = max(1, min(500, _int("GALLERY_BATCH_SIZE", 25)))
+    max_attempts: int = max(1, min(20, _int("GALLERY_MAX_ATTEMPTS", 3)))
+    poll_seconds: int = max(2, _int("GALLERY_POLL_SECONDS", 10))
+    retry_base_seconds: int = max(30, _int("GALLERY_RETRY_BASE_SECONDS", 300))
+
+    max_video_seconds: float = max(0.0, _float("GALLERY_MAX_VIDEO_SECONDS", 3600))
+    max_transcript_chars: int = max(1000, _int("GALLERY_MAX_TRANSCRIPT_CHARS", 8000))
+    ffmpeg_timeout_seconds: int = max(60, _int("GALLERY_FFMPEG_TIMEOUT_SECONDS", 3600))
+    immich_timeout_seconds: float = max(5.0, _float("GALLERY_IMMICH_TIMEOUT_SECONDS", 60))
+    download_timeout_seconds: float = max(30.0, _float("GALLERY_DOWNLOAD_TIMEOUT_SECONDS", 900))
+    gateway_timeout_seconds: float = max(10.0, _float("GALLERY_GATEWAY_TIMEOUT_SECONDS", 180))
+
+
+settings = Settings()

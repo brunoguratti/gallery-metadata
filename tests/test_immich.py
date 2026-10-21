@@ -1,0 +1,66 @@
+from __future__ import annotations
+
+import json
+import unittest
+
+import httpx
+
+from app.immich import ImmichClient, ImmichError
+
+
+class ImmichClientTests(unittest.TestCase):
+    def test_search_pagination_and_api_key(self) -> None:
+        seen_pages: list[int] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            self.assertEqual(request.headers.get("x-api-key"), "secret")
+            body = json.loads(request.content)
+            seen_pages.append(body["page"])
+            if body["page"] == 1:
+                return httpx.Response(
+                    200,
+                    json={
+                        "assets": {
+                            "items": [{"id": "a", "type": "IMAGE"}],
+                            "nextPage": "2",
+                        }
+                    },
+                )
+            return httpx.Response(200, json={"assets": {"items": [{"id": "b", "type": "VIDEO"}], "nextPage": None}})
+
+        http = httpx.Client(transport=httpx.MockTransport(handler), base_url="http://immich")
+        client = ImmichClient("http://immich", "secret", client=http)
+        items = list(client.iter_assets(page_size=2))
+        self.assertEqual([item["id"] for item in items], ["a", "b"])
+        self.assertEqual(seen_pages, [1, 2])
+        client.close()
+
+    def test_description_falls_back_to_put(self) -> None:
+        methods: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            methods.append(request.method)
+            if request.method == "PATCH":
+                return httpx.Response(405, json={"message": "use PUT"})
+            return httpx.Response(200, json={"id": "asset", "updatedAt": "2026-01-01T00:00:00Z"})
+
+        http = httpx.Client(transport=httpx.MockTransport(handler), base_url="http://immich")
+        client = ImmichClient("http://immich", "secret", client=http)
+        result = client.update_description("asset", "new description")
+        self.assertEqual(methods, ["PATCH", "PUT"])
+        self.assertEqual(result["id"], "asset")
+        client.close()
+
+    def test_non_405_is_not_retried(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(500, text="boom")
+
+        http = httpx.Client(transport=httpx.MockTransport(handler), base_url="http://immich")
+        client = ImmichClient("http://immich", "secret", client=http)
+        with self.assertRaises(ImmichError):
+            client.update_description("asset", "new description")
+        client.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

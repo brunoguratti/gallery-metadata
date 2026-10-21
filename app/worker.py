@@ -1,0 +1,229 @@
+"""Single-threaded background worker.
+
+One asset at a time is deliberate: Immich ML, Whisper and the vision model all
+compete for the same 16 GB machine. The worker discovers new assets, processes
+the queue, and backs off after failures.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from dataclasses import asdict, dataclass, field
+from typing import Any
+
+from . import config
+from .db import Store
+from .immich import ImmichClient
+from .service import MetadataService
+
+log = logging.getLogger("gallery-metadata.worker")
+
+
+@dataclass
+class WorkerState:
+    running: bool = False
+    paused: bool = False
+    current_asset: str | None = None
+    last_sync_at: float | None = None
+    last_sync_new: int = 0
+    last_sync_seen: int = 0
+    last_sync_error: str | None = None
+    last_drain_at: float | None = None
+    last_error: str | None = None
+    started_at: float = field(default_factory=time.time)
+
+
+class Worker:
+    def __init__(self, store: Store, immich: ImmichClient, service: MetadataService) -> None:
+        self.store = store
+        self.immich = immich
+        self.service = service
+        self.state = WorkerState()
+        self._thread: threading.Thread | None = None
+        self._stop = threading.Event()
+        self._wake = threading.Event()
+        self._lock = threading.Lock()
+        self._sync_requested = False
+        self._run_limit: int | None = None
+
+    # -- public controls ---------------------------------------------------
+    def start(self) -> None:
+        reset = self.store.reset_processing()
+        if reset:
+            log.info("reset %s interrupted processing row(s)", reset)
+        self.state.running = True
+        self._thread = threading.Thread(target=self._loop, name="gallery-metadata", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self.state.running = False
+        self._stop.set()
+        self._wake.set()
+        if self._thread:
+            self._thread.join(timeout=15)
+
+    def wake(self) -> None:
+        self._wake.set()
+
+    def request_sync(self) -> None:
+        with self._lock:
+            self._sync_requested = True
+        self._wake.set()
+
+    def request_run(self, limit: int | None = None) -> None:
+        with self._lock:
+            self._run_limit = limit
+        self._wake.set()
+
+    def pause(self) -> None:
+        self.state.paused = True
+        self._wake.set()
+
+    def resume(self) -> None:
+        self.state.paused = False
+        self._wake.set()
+
+    def status(self) -> dict[str, Any]:
+        data = asdict(self.state)
+        data["enabled"] = config.settings.worker_enabled
+        data["configured"] = {
+            "immich_api_key": bool(config.settings.immich_api_key),
+            "ai_gateway_token": bool(config.settings.ai_gateway_token),
+        }
+        return data
+
+    # -- loop --------------------------------------------------------------
+    def _sleep(self, seconds: float) -> None:
+        self._wake.wait(timeout=seconds)
+        self._wake.clear()
+
+    def _loop(self) -> None:
+        if config.settings.startup_delay_seconds:
+            self._sleep(config.settings.startup_delay_seconds)
+        while not self._stop.is_set():
+            if not config.settings.worker_enabled or self.state.paused:
+                self._sleep(config.settings.poll_seconds)
+                continue
+            if not self.immich.configured:
+                self._sleep(max(30, config.settings.poll_seconds))
+                continue
+
+            with self._lock:
+                sync_requested = self._sync_requested
+                self._sync_requested = False
+                run_limit = self._run_limit
+                self._run_limit = None
+
+            due = (
+                self.state.last_sync_at is None
+                or time.time() - self.state.last_sync_at >= config.settings.sync_interval_seconds
+            )
+            if sync_requested or due:
+                try:
+                    self.sync()
+                except Exception as exc:  # noqa: BLE001 — keep the worker alive
+                    self.state.last_sync_error = f"{type(exc).__name__}: {exc}"
+                    log.exception("asset discovery failed")
+
+            claimed = self.drain(run_limit or config.settings.batch_size)
+            if claimed == 0:
+                self._sleep(config.settings.poll_seconds)
+            else:
+                # Yield briefly between batches so Immich ML gets CPU and the
+                # queue does not spin. One asset at a time is still the rule.
+                self._sleep(min(5, config.settings.poll_seconds))
+
+    # -- work --------------------------------------------------------------
+    def sync(self) -> dict[str, int]:
+        if not self.immich.configured:
+            raise RuntimeError("GALLERY_METADATA_IMMICH_API_KEY is not set")
+        run_id = self.store.start_run("sync")
+        batch: list[dict[str, Any]] = []
+        seen = 0
+        inserted = 0
+        try:
+            for asset in self.immich.iter_assets(page_size=500):
+                seen += 1
+                batch.append(
+                    {
+                        "id": asset.get("id"),
+                        "type": asset.get("type"),
+                        "originalFileName": asset.get("originalFileName"),
+                        "updatedAt": asset.get("updatedAt"),
+                    }
+                )
+                if len(batch) >= 200:
+                    inserted += self.store.upsert_discovered([item for item in batch if item.get("id")])
+                    batch.clear()
+            if batch:
+                inserted += self.store.upsert_discovered([item for item in batch if item.get("id")])
+        except Exception as exc:
+            self.store.finish_run(run_id, discovered=seen, detail={"error": f"{type(exc).__name__}: {exc}"})
+            raise
+        self.store.finish_run(run_id, discovered=seen, detail={"new_assets": inserted})
+        self.state.last_sync_at = time.time()
+        self.state.last_sync_new = inserted
+        self.state.last_sync_seen = seen
+        self.state.last_sync_error = None
+        log.info("sync complete: %s seen, %s new", seen, inserted)
+        return {"seen": seen, "new": inserted}
+
+    def drain(self, limit: int | None = None) -> int:
+        limit = max(1, min(500, limit or config.settings.batch_size))
+        run_id = self.store.start_run("drain", {"limit": limit})
+        processed = 0
+        failed = 0
+        claimed = 0
+        try:
+            for _ in range(limit):
+                row = self.store.claim(max_attempts=config.settings.max_attempts)
+                if row is None:
+                    break
+                claimed += 1
+                self.state.current_asset = str(row["asset_id"])
+                try:
+                    outcome = self.service.process(row)
+                    if outcome.status == "skipped":
+                        self.store.mark_skipped(
+                            str(row["asset_id"]),
+                            outcome.skip_reason or "skipped",
+                            outcome.metadata,
+                        )
+                    else:
+                        self.store.mark_done(
+                            str(row["asset_id"]),
+                            source_updated_at=outcome.source_updated_at,
+                            visual_caption=outcome.visual_caption,
+                            generated_description=outcome.generated_description,
+                            description_written=outcome.description_written,
+                            tags=outcome.tags,
+                            transcript=outcome.transcript,
+                            transcript_language=outcome.transcript_language,
+                            duration_s=outcome.duration_s,
+                            metadata=outcome.metadata,
+                        )
+                    processed += 1
+                    self.state.last_error = None
+                except Exception as exc:  # noqa: BLE001 — one bad asset must not stop the queue
+                    failed += 1
+                    status = self.store.mark_failed(
+                        str(row["asset_id"]),
+                        f"{type(exc).__name__}: {exc}",
+                        max_attempts=config.settings.max_attempts,
+                        base_seconds=config.settings.retry_base_seconds,
+                    )
+                    self.state.last_error = f"{row['asset_id']}: {type(exc).__name__}: {exc}"
+                    log.error("asset %s failed (%s): %s", row["asset_id"], status, exc)
+                finally:
+                    self.state.current_asset = None
+        finally:
+            self.state.last_drain_at = time.time()
+            self.store.finish_run(
+                run_id,
+                processed=processed,
+                failed=failed,
+                detail={"limit": limit, "claimed": claimed},
+            )
+        return claimed

@@ -1,0 +1,253 @@
+"""FastAPI control surface for the gallery metadata worker.
+
+The service is intentionally not published by Caddy. It lives on the internal
+``lab_app``/``lab_data``/``lab_gallery`` networks and exposes a small local API
+for health checks, discovery, queue inspection and manual runs.
+"""
+
+from __future__ import annotations
+
+import logging
+from contextlib import asynccontextmanager
+from datetime import datetime
+from typing import Any, Literal
+
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
+
+from . import config
+from .db import Store
+from .gateway import GatewayClient
+from .immich import ImmichClient, ImmichError
+from .service import MetadataService
+from .worker import Worker
+
+log = logging.getLogger("gallery-metadata.main")
+
+store: Store | None = None
+immich: ImmichClient | None = None
+gateway: GatewayClient | None = None
+worker: Worker | None = None
+
+
+def _store() -> Store:
+    if store is None:
+        raise HTTPException(status_code=503, detail="store is not ready")
+    return store
+
+
+def _worker() -> Worker:
+    if worker is None:
+        raise HTTPException(status_code=503, detail="worker is not ready")
+    return worker
+
+
+def _require_configured() -> None:
+    if not config.settings.immich_api_key:
+        raise HTTPException(
+            status_code=409,
+            detail="GALLERY_METADATA_IMMICH_API_KEY is not set; create a scoped Immich API key first",
+        )
+    if not config.settings.ai_gateway_token:
+        raise HTTPException(
+            status_code=409,
+            detail="GALLERY_AI_GATEWAY_TOKEN is not set; run scripts/setup/setup-gallery-token.sh",
+        )
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    global store, immich, gateway, worker
+    if not config.settings.db_dsn:
+        raise RuntimeError("GALLERY_METADATA_DB_DSN is not set")
+
+    store = Store(config.settings.db_dsn)
+    store.open()
+    immich = ImmichClient()
+    gateway = GatewayClient()
+    service = MetadataService(store, immich, gateway)
+    worker = Worker(store, immich, service)
+    worker.start()
+    log.info("gallery metadata worker started")
+    try:
+        yield
+    finally:
+        worker.stop()
+        immich.close()
+        gateway.close()
+        store.close()
+        log.info("gallery metadata worker stopped")
+
+
+app = FastAPI(
+    title="gallery-metadata",
+    version="0.1.0",
+    description="Descriptions, tags and transcripts for the home Immich library",
+    lifespan=lifespan,
+)
+
+
+class RunRequest(BaseModel):
+    limit: int | None = Field(default=None, ge=1, le=500)
+    sync: bool = True
+
+
+class AssetActionRequest(BaseModel):
+    force: bool = True
+
+
+def _iso(epoch: float | None) -> str | None:
+    if not epoch:
+        return None
+    return datetime.fromtimestamp(epoch).astimezone().isoformat(timespec="seconds")
+
+
+@app.get("/")
+def root() -> dict[str, Any]:
+    return {
+        "service": "gallery-metadata",
+        "version": "0.1.0",
+        "endpoints": [
+            "GET /healthz",
+            "GET /api/status",
+            "POST /api/sync",
+            "POST /api/run",
+            "GET /api/assets",
+            "POST /api/assets/{id}/process",
+            "POST /api/pause",
+            "POST /api/resume",
+        ],
+    }
+
+
+@app.get("/healthz")
+def healthz() -> JSONResponse:
+    db_ready = False
+    db_error: str | None = None
+    try:
+        with _store().connection() as conn:
+            conn.execute("SELECT 1").fetchone()
+        db_ready = True
+    except Exception as exc:  # noqa: BLE001 — health reports, never raises
+        db_error = f"{type(exc).__name__}: {exc}"
+
+    dependency = {
+        "immich": {
+            "configured": bool(config.settings.immich_api_key),
+            "reachable": bool(immich and immich.configured and immich.ping()),
+        },
+        "ai_gateway": gateway.health() if gateway else {"reachable": False, "error": "not ready"},
+    }
+    payload: dict[str, Any] = {
+        "ok": db_ready,
+        "service": "gallery-metadata",
+        "database": {"ready": db_ready, **({"error": db_error} if db_error else {})},
+        **dependency,
+        "worker": _worker().status() if worker else {"running": False},
+    }
+    return JSONResponse(status_code=200 if db_ready else 503, content=payload)
+
+
+@app.get("/api/ready")
+def ready() -> dict[str, Any]:
+    with _store().connection() as conn:
+        conn.execute("SELECT 1").fetchone()
+    return {"ready": True}
+
+
+@app.get("/api/status")
+def status() -> dict[str, Any]:
+    stats = _store().stats()
+    payload = _worker().status()
+    return {
+        "worker": {
+            **payload,
+            "last_sync_at": _iso(payload.get("last_sync_at")),
+            "last_drain_at": _iso(payload.get("last_drain_at")),
+            "started_at": _iso(payload.get("started_at")),
+        },
+        "stats": stats,
+        "config": {
+            "immich_url": config.settings.immich_url,
+            "vision_model": config.settings.vision_model,
+            "tag_model": config.settings.tag_model,
+            "whisper_model": config.settings.whisper_model,
+            "ai_language": config.settings.ai_language,
+            "tag_parent": config.settings.tag_parent,
+            "auto_description": config.settings.auto_description,
+            "auto_tags": config.settings.auto_tags,
+            "sync_interval_seconds": config.settings.sync_interval_seconds,
+            "max_video_seconds": config.settings.max_video_seconds,
+            "max_attempts": config.settings.max_attempts,
+        },
+    }
+
+
+@app.post("/api/sync")
+def sync() -> dict[str, Any]:
+    _require_configured()
+    _worker().request_sync()
+    return {"accepted": True, "action": "sync"}
+
+
+@app.post("/api/run")
+def run(
+    request: RunRequest | None = None,
+    limit: int | None = Query(default=None, ge=1, le=500),
+) -> dict[str, Any]:
+    _require_configured()
+    request = request or RunRequest()
+    effective_limit = request.limit or limit
+    if request.sync:
+        _worker().request_sync()
+    _worker().request_run(effective_limit)
+    return {"accepted": True, "action": "run", "limit": effective_limit, "sync": request.sync}
+
+
+@app.post("/api/pause")
+def pause() -> dict[str, Any]:
+    _worker().pause()
+    return {"paused": True}
+
+
+@app.post("/api/resume")
+def resume() -> dict[str, Any]:
+    _worker().resume()
+    return {"paused": False}
+
+
+@app.get("/api/assets")
+def list_assets(
+    status_filter: Literal["pending", "processing", "done", "skipped", "failed", "dead"] | None = Query(
+        default=None, alias="status"
+    ),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+) -> dict[str, Any]:
+    rows = _store().list_assets(status=status_filter, limit=limit, offset=offset)
+    return {"items": rows, "limit": limit, "offset": offset}
+
+
+@app.get("/api/assets/{asset_id}")
+def get_asset(asset_id: str) -> dict[str, Any]:
+    row = _store().get_asset(asset_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="asset is not in the worker database")
+    return row
+
+
+@app.post("/api/assets/{asset_id}/process")
+def process_asset(asset_id: str, request: AssetActionRequest | None = None) -> dict[str, Any]:
+    _require_configured()
+    assert immich is not None
+    try:
+        asset = immich.get_asset(asset_id)
+    except ImmichError as exc:
+        if exc.status == 404:
+            raise HTTPException(status_code=404, detail="asset not found in Immich") from exc
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    force = request.force if request else True
+    _store().queue_asset(asset, force=force)
+    _worker().request_run(1)
+    return {"queued": True, "asset_id": asset_id, "force": force}

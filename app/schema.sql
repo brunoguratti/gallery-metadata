@@ -1,0 +1,55 @@
+-- Gallery metadata worker state.
+--
+-- This database belongs to the worker, not to Immich. Immich remains the source
+-- of truth for assets, descriptions and tags; these tables only remember what the
+-- worker has done and what it still owes the library.
+
+CREATE TABLE IF NOT EXISTS assets (
+    asset_id             text PRIMARY KEY,
+    asset_type           text NOT NULL DEFAULT '',
+    original_file_name   text NOT NULL DEFAULT '',
+    source_updated_at    timestamptz,
+    status               text NOT NULL DEFAULT 'pending'
+                         CHECK (status IN ('pending', 'processing', 'done', 'skipped', 'failed', 'dead')),
+    attempts             int NOT NULL DEFAULT 0,
+    next_attempt_at      timestamptz NOT NULL DEFAULT now(),
+    last_error           text,
+    visual_caption       text,
+    generated_description text,
+    description_written  text,
+    transcript           text,
+    transcript_language  text,
+    duration_s           double precision,
+    tags                 jsonb NOT NULL DEFAULT '[]'::jsonb,
+    metadata             jsonb NOT NULL DEFAULT '{}'::jsonb,
+    processed_at         timestamptz,
+    created_at           timestamptz NOT NULL DEFAULT now(),
+    updated_at           timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS assets_work_idx
+    ON assets (status, next_attempt_at, created_at);
+CREATE INDEX IF NOT EXISTS assets_processed_idx
+    ON assets (processed_at DESC NULLS LAST);
+
+-- Persistent cache for Immich tag ids. A missing row is harmless: the resolver
+-- reloads Immich's tag list and recreates/finds the tag.
+CREATE TABLE IF NOT EXISTS tag_cache (
+    name       text PRIMARY KEY,
+    tag_id     text NOT NULL,
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- One row per discovery or drain run, for the status endpoint and troubleshooting.
+CREATE TABLE IF NOT EXISTS runs (
+    id          bigserial PRIMARY KEY,
+    kind        text NOT NULL,
+    started_at  timestamptz NOT NULL DEFAULT now(),
+    finished_at timestamptz,
+    discovered  int NOT NULL DEFAULT 0,
+    processed   int NOT NULL DEFAULT 0,
+    failed      int NOT NULL DEFAULT 0,
+    detail      jsonb NOT NULL DEFAULT '{}'::jsonb
+);
+
+CREATE INDEX IF NOT EXISTS runs_started_idx ON runs (started_at DESC);

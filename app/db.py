@@ -1,0 +1,355 @@
+"""Postgres state for the worker.
+
+The worker owns ``gallery_metadata_prod``. It never writes to Immich's database;
+the only cross-service writes are Immich API calls.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import time
+from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any, Iterator
+
+import psycopg
+from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
+from psycopg_pool import ConnectionPool
+
+log = logging.getLogger("gallery-metadata.db")
+
+_SCHEMA = Path(__file__).with_name("schema.sql").read_text(encoding="utf-8")
+
+
+class Store:
+    def __init__(self, dsn: str) -> None:
+        self.dsn = dsn
+        self.pool = ConnectionPool(
+            conninfo=dsn,
+            min_size=1,
+            max_size=4,
+            open=False,
+            kwargs={"row_factory": dict_row},
+        )
+
+    # -- lifecycle ---------------------------------------------------------
+    def open(self, *, attempts: int = 30, delay: float = 2.0) -> None:
+        last: Exception | None = None
+        for attempt in range(1, attempts + 1):
+            try:
+                self.pool.open()
+                with self.pool.connection() as conn:
+                    conn.execute("SELECT 1")
+                self.ensure_schema()
+                log.info("database ready")
+                return
+            except Exception as exc:  # noqa: BLE001 — retry during startup
+                last = exc
+                log.warning("database not ready (%s/%s): %s", attempt, attempts, exc)
+                self.pool.close()
+                time.sleep(delay)
+        raise RuntimeError(f"database did not become ready: {last}") from last
+
+    def close(self) -> None:
+        self.pool.close()
+
+    @contextmanager
+    def connection(self) -> Iterator[psycopg.Connection]:
+        with self.pool.connection() as conn:
+            yield conn
+
+    def ensure_schema(self) -> None:
+        statements = [part.strip() for part in re.split(r";\s*(?:\n|$)", _SCHEMA) if part.strip()]
+        with self.pool.connection() as conn, conn.transaction():
+            conn.execute("SELECT pg_advisory_xact_lock(hashtext('gallery_metadata_schema'))")
+            for statement in statements:
+                conn.execute(statement)
+
+    # -- discovery ---------------------------------------------------------
+    def upsert_discovered(self, assets: list[dict[str, Any]]) -> int:
+        """Insert assets not seen before; update harmless identity fields.
+
+        Existing rows are never requeued here. A human edit or a failed run is
+        retried explicitly (``queue_asset(force=True)`` or the retry endpoint),
+        which keeps Immich's own updatedAt churn from creating an infinite loop.
+        """
+        inserted = 0
+        with self.pool.connection() as conn, conn.cursor() as cur:
+            for asset in assets:
+                cur.execute(
+                    """
+                    INSERT INTO assets (asset_id, asset_type, original_file_name, source_updated_at)
+                    VALUES (%s, %s, %s, %s)
+                    ON CONFLICT (asset_id) DO UPDATE SET
+                        asset_type = EXCLUDED.asset_type,
+                        original_file_name = EXCLUDED.original_file_name,
+                        updated_at = now()
+                    WHERE assets.asset_type IS DISTINCT FROM EXCLUDED.asset_type
+                       OR assets.original_file_name IS DISTINCT FROM EXCLUDED.original_file_name
+                    RETURNING (xmax = 0) AS inserted
+                    """,
+                    (
+                        asset["id"],
+                        asset.get("type") or "",
+                        asset.get("originalFileName") or "",
+                        asset.get("updatedAt"),
+                    ),
+                )
+                row = cur.fetchone()
+                if row and row.get("inserted"):
+                    inserted += 1
+        return inserted
+
+    def queue_asset(self, asset: dict[str, Any], *, force: bool = True) -> None:
+        with self.pool.connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO assets (asset_id, asset_type, original_file_name, source_updated_at, status)
+                VALUES (%s, %s, %s, %s, 'pending')
+                ON CONFLICT (asset_id) DO UPDATE SET
+                    asset_type = EXCLUDED.asset_type,
+                    original_file_name = EXCLUDED.original_file_name,
+                    source_updated_at = EXCLUDED.source_updated_at,
+                    status = CASE WHEN %s THEN 'pending' ELSE assets.status END,
+                    attempts = CASE WHEN %s THEN 0 ELSE assets.attempts END,
+                    next_attempt_at = now(),
+                    last_error = CASE WHEN %s THEN NULL ELSE assets.last_error END,
+                    updated_at = now()
+                """,
+                (
+                    asset["id"],
+                    asset.get("type") or "",
+                    asset.get("originalFileName") or "",
+                    asset.get("updatedAt"),
+                    force,
+                    force,
+                    force,
+                ),
+            )
+
+    def reset_processing(self) -> int:
+        with self.pool.connection() as conn:
+            result = conn.execute(
+                "UPDATE assets SET status = 'pending', updated_at = now() WHERE status = 'processing'"
+            )
+            return result.rowcount or 0
+
+    # -- queue -------------------------------------------------------------
+    def claim(self, *, max_attempts: int) -> dict[str, Any] | None:
+        with self.pool.connection() as conn, conn.transaction():
+            row = conn.execute(
+                """
+                SELECT * FROM assets
+                WHERE status IN ('pending', 'failed')
+                  AND attempts < %s
+                  AND next_attempt_at <= now()
+                ORDER BY created_at, asset_id
+                FOR UPDATE SKIP LOCKED
+                LIMIT 1
+                """,
+                (max_attempts,),
+            ).fetchone()
+            if row is None:
+                return None
+            conn.execute(
+                """
+                UPDATE assets
+                SET status = 'processing', attempts = attempts + 1, updated_at = now()
+                WHERE asset_id = %s
+                """,
+                (row["asset_id"],),
+            )
+            row["status"] = "processing"
+            row["attempts"] = int(row["attempts"]) + 1
+            return row
+
+    def mark_done(
+        self,
+        asset_id: str,
+        *,
+        source_updated_at: str | None,
+        visual_caption: str | None,
+        generated_description: str | None,
+        description_written: str | None,
+        tags: list[str],
+        transcript: str | None,
+        transcript_language: str | None,
+        duration_s: float | None,
+        metadata: dict[str, Any] | None = None,
+    ) -> None:
+        with self.pool.connection() as conn:
+            conn.execute(
+                """
+                UPDATE assets SET
+                    status = 'done',
+                    source_updated_at = COALESCE(%s, source_updated_at),
+                    visual_caption = %s,
+                    generated_description = %s,
+                    description_written = COALESCE(%s, description_written),
+                    tags = %s,
+                    transcript = %s,
+                    transcript_language = %s,
+                    duration_s = %s,
+                    metadata = %s,
+                    last_error = NULL,
+                    next_attempt_at = now(),
+                    processed_at = now(),
+                    updated_at = now()
+                WHERE asset_id = %s
+                """,
+                (
+                    source_updated_at,
+                    visual_caption,
+                    generated_description,
+                    description_written,
+                    Jsonb(tags),
+                    transcript,
+                    transcript_language,
+                    duration_s,
+                    Jsonb(metadata or {}),
+                    asset_id,
+                ),
+            )
+
+    def mark_skipped(self, asset_id: str, reason: str, metadata: dict[str, Any] | None = None) -> None:
+        with self.pool.connection() as conn:
+            conn.execute(
+                """
+                UPDATE assets SET
+                    status = 'skipped',
+                    last_error = %s,
+                    metadata = %s,
+                    processed_at = now(),
+                    next_attempt_at = now(),
+                    updated_at = now()
+                WHERE asset_id = %s
+                """,
+                (reason[:2000], Jsonb(metadata or {}), asset_id),
+            )
+
+    def mark_failed(self, asset_id: str, error: str, *, max_attempts: int, base_seconds: int) -> str:
+        """Record a failure and return the resulting status (failed or dead)."""
+        with self.pool.connection() as conn, conn.transaction():
+            row = conn.execute("SELECT attempts FROM assets WHERE asset_id = %s FOR UPDATE", (asset_id,)).fetchone()
+            attempts = int(row["attempts"]) if row else max_attempts
+            status = "dead" if attempts >= max_attempts else "failed"
+            delay = min(21600, base_seconds * (2 ** max(0, attempts - 1)))
+            conn.execute(
+                """
+                UPDATE assets SET
+                    status = %s,
+                    last_error = %s,
+                    next_attempt_at = %s,
+                    updated_at = now()
+                WHERE asset_id = %s
+                """,
+                (
+                    status,
+                    error[:4000],
+                    datetime.now(UTC) + timedelta(seconds=delay),
+                    asset_id,
+                ),
+            )
+            return status
+
+    # -- status / inspection ----------------------------------------------
+    def stats(self) -> dict[str, Any]:
+        with self.pool.connection() as conn:
+            rows = conn.execute("SELECT status, count(*)::int AS count FROM assets GROUP BY status").fetchall()
+            counts = {row["status"]: row["count"] for row in rows}
+            total = sum(counts.values())
+            last = conn.execute(
+                "SELECT asset_id, original_file_name, processed_at FROM assets "
+                "WHERE processed_at IS NOT NULL ORDER BY processed_at DESC LIMIT 1"
+            ).fetchone()
+            next_row = conn.execute(
+                "SELECT min(next_attempt_at) AS next_attempt_at FROM assets "
+                "WHERE status IN ('pending', 'failed') AND attempts < 100"
+            ).fetchone()
+            recent = conn.execute(
+                "SELECT id, kind, started_at, finished_at, discovered, processed, failed, detail "
+                "FROM runs ORDER BY started_at DESC LIMIT 5"
+            ).fetchall()
+        return {
+            "asset_counts": counts,
+            "total": total,
+            "pending": counts.get("pending", 0) + counts.get("failed", 0),
+            "done": counts.get("done", 0),
+            "failed": counts.get("failed", 0) + counts.get("dead", 0),
+            "skipped": counts.get("skipped", 0),
+            "last_processed": last,
+            "next_attempt_at": next_row["next_attempt_at"] if next_row else None,
+            "recent_runs": recent,
+        }
+
+    def list_assets(self, *, status: str | None, limit: int, offset: int) -> list[dict[str, Any]]:
+        sql = """
+            SELECT asset_id, asset_type, original_file_name, status, attempts,
+                   last_error, tags, duration_s, transcript_language,
+                   left(coalesce(transcript, ''), 240) AS transcript_preview,
+                   processed_at, updated_at
+            FROM assets
+        """
+        params: list[Any] = []
+        if status:
+            sql += " WHERE status = %s"
+            params.append(status)
+        sql += " ORDER BY updated_at DESC LIMIT %s OFFSET %s"
+        params.extend([limit, offset])
+        with self.pool.connection() as conn:
+            return conn.execute(sql, params).fetchall()
+
+    def get_asset(self, asset_id: str) -> dict[str, Any] | None:
+        with self.pool.connection() as conn:
+            return conn.execute("SELECT * FROM assets WHERE asset_id = %s", (asset_id,)).fetchone()
+
+    # -- tag cache ---------------------------------------------------------
+    def tag_cache_get(self, name: str) -> str | None:
+        with self.pool.connection() as conn:
+            row = conn.execute("SELECT tag_id FROM tag_cache WHERE name = %s", (name,)).fetchone()
+        return row["tag_id"] if row else None
+
+    def tag_cache_put(self, name: str, tag_id: str) -> None:
+        with self.pool.connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO tag_cache (name, tag_id) VALUES (%s, %s)
+                ON CONFLICT (name) DO UPDATE SET tag_id = EXCLUDED.tag_id, updated_at = now()
+                """,
+                (name, tag_id),
+            )
+
+    def tag_cache_clear(self) -> None:
+        with self.pool.connection() as conn:
+            conn.execute("DELETE FROM tag_cache")
+
+    # -- runs --------------------------------------------------------------
+    def start_run(self, kind: str, detail: dict[str, Any] | None = None) -> int:
+        with self.pool.connection() as conn:
+            row = conn.execute(
+                "INSERT INTO runs (kind, detail) VALUES (%s, %s) RETURNING id",
+                (kind, Jsonb(detail or {})),
+            ).fetchone()
+            return int(row["id"])
+
+    def finish_run(
+        self,
+        run_id: int,
+        *,
+        discovered: int = 0,
+        processed: int = 0,
+        failed: int = 0,
+        detail: dict[str, Any] | None = None,
+    ) -> None:
+        with self.pool.connection() as conn:
+            conn.execute(
+                """
+                UPDATE runs SET finished_at = now(), discovered = %s, processed = %s,
+                    failed = %s, detail = %s
+                WHERE id = %s
+                """,
+                (discovered, processed, failed, Jsonb(detail or {}), run_id),
+            )
