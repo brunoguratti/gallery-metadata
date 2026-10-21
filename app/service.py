@@ -138,7 +138,6 @@ class MetadataService:
 
         raw_text = ""
         try:
-            vocabulary = self.tags.vocabulary_for_prompt()
             messages = metadata.build_analysis_messages(
                 asset,
                 caption=caption,
@@ -147,7 +146,6 @@ class MetadataService:
                 max_chars=config.settings.description_max_chars,
                 max_tags=config.settings.max_tags,
                 max_transcript_chars=config.settings.max_transcript_chars,
-                vocabulary=vocabulary,
             )
             raw_text = self.gateway.chat_text(messages)
         except GatewayError as exc:

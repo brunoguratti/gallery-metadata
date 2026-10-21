@@ -387,6 +387,28 @@ class Store:
                 (Jsonb(tags), asset_id),
             )
 
+    def clear_tag_vocabulary(self) -> None:
+        with self.pool.connection() as conn:
+            conn.execute("DELETE FROM tag_vocabulary")
+            conn.execute("DELETE FROM tag_aliases")
+            conn.execute("DELETE FROM tag_cache")
+
+    def reset_for_regeneration(self) -> int:
+        with self.pool.connection() as conn:
+            result = conn.execute(
+                """
+                UPDATE assets SET
+                    tags = '[]'::jsonb,
+                    status = 'pending',
+                    attempts = 0,
+                    next_attempt_at = now(),
+                    last_error = NULL,
+                    processed_at = NULL,
+                    updated_at = now()
+                """
+            )
+            return result.rowcount or 0
+
     # -- tag cache ---------------------------------------------------------
     def tag_cache_get(self, name: str) -> str | None:
         with self.pool.connection() as conn:

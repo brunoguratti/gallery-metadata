@@ -194,20 +194,3 @@ class TagVocabulary:
         for name in resolved:
             self.store.vocabulary_bump(name)
         return resolved
-
-    def vocabulary_for_prompt(self) -> list[str]:
-        """Most-used flat tags first, for the model to reuse before inventing."""
-        counts = self.store.tag_usage_counts(limit=config.settings.tag_vocabulary_limit * 2)
-        flat = self._load_tags()
-        ordered: list[str] = []
-        seen: set[str] = set()
-        for row in counts:
-            name = normalize(str(row["name"]))
-            if name and name in flat and name not in seen:
-                ordered.append(name)
-                seen.add(name)
-        for name in sorted(flat):
-            if name not in seen:
-                ordered.append(name)
-                seen.add(name)
-        return ordered[: config.settings.tag_vocabulary_limit]

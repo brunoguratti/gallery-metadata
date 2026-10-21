@@ -68,9 +68,9 @@ class Settings:
 
     # Embedding-based tag vocabulary: a new suggestion at/above the threshold is
     # mapped onto an existing tag instead of creating a variant ("dogs" -> "dog").
+    # The model tags freely; there is no hardcoded vocabulary cap.
     embed_model: str = _env("GALLERY_EMBED_MODEL", "nomic-embed-text")
     tag_match_threshold: float = min(0.99, max(0.5, _float("GALLERY_TAG_MATCH_THRESHOLD", 0.84)))
-    tag_vocabulary_limit: int = max(10, min(200, _int("GALLERY_TAG_VOCABULARY_LIMIT", 80)))
 
     worker_enabled: bool = _bool("GALLERY_WORKER_ENABLED", True)
     auto_drain: bool = _bool("GALLERY_AUTO_DRAIN", False)
