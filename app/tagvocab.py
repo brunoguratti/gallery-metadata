@@ -159,7 +159,7 @@ class TagVocabulary:
                         similarity = cosine(query, vector)
                         if similarity > best_sim:
                             best_sim, best_name = similarity, candidate
-                    if best_name and best_sim >= config.settings.tag_match_threshold:
+                    if best_name and best_name != name and best_sim >= config.settings.tag_match_threshold:
                         self.store.alias_put(name, best_name)
                         aliases[name] = best_name
                         mapping[name] = best_name
