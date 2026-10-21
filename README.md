@@ -98,9 +98,12 @@ The service is **not** published by Caddy. It is reachable only inside
 | Method | Path | Meaning |
 | --- | --- | --- |
 | `GET` | `/healthz` | DB readiness plus Immich/gateway reachability |
-| `GET` | `/api/status` | Worker state, counts, recent runs, safe config summary |
+| `GET` | `/api/status` | Worker state, counts (24h/7d/30d), recent runs, safe config summary |
+| `GET` | `/api/settings` | Effective settings, overrides and overridable keys |
+| `PUT` | `/api/settings` | Live overrides (auto tags/description, drain, max tags, language, threshold) |
 | `POST` | `/api/sync` | Discover new Immich assets now |
 | `POST` | `/api/run?limit=200` | Sync (by default) and drain up to `limit` assets |
+| `POST` | `/api/requeue` | Requeue by window: `{"window": "24h" \| "7d" \| "30d" \| "all"}` |
 | `POST` | `/api/pause` / `/api/resume` | Pause between assets; an in-flight asset finishes |
 | `GET` | `/api/assets?status=failed` | Inspect queue rows |
 | `GET` | `/api/assets/{id}` | Inspect one row, including the full transcript |
