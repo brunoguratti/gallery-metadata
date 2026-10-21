@@ -72,3 +72,10 @@ CREATE TABLE IF NOT EXISTS tag_aliases (
     origin     text NOT NULL DEFAULT 'ai',
     created_at timestamptz NOT NULL DEFAULT now()
 );
+
+-- Runtime overrides for a small set of settings, editable from the console.
+CREATE TABLE IF NOT EXISTS settings (
+    key        text PRIMARY KEY,
+    value      text NOT NULL,
+    updated_at timestamptz NOT NULL DEFAULT now()
+);

@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import config, metadata, transcribe
+from . import config, metadata, runtime, transcribe
 from .db import Store
 from .gateway import GatewayClient, GatewayError
 from .immich import ImmichClient, ImmichError
@@ -142,9 +142,9 @@ class MetadataService:
                 asset,
                 caption=caption,
                 transcript=transcript,
-                language=config.settings.ai_language,
+                language=runtime.get_str("ai_language", config.settings.ai_language),
                 max_chars=config.settings.description_max_chars,
-                max_tags=config.settings.max_tags,
+                max_tags=runtime.get_int("max_tags", config.settings.max_tags),
                 max_transcript_chars=config.settings.max_transcript_chars,
             )
             raw_text = self.gateway.chat_text(messages)
@@ -156,12 +156,12 @@ class MetadataService:
             metadata.parse_model_json(raw_text),
             caption=caption,
             max_chars=config.settings.description_max_chars,
-            max_tags=config.settings.max_tags,
+            max_tags=runtime.get_int("max_tags", config.settings.max_tags),
         )
         out.generated_description = description or None
         out.tags = tags
 
-        if config.settings.auto_tags and tags:
+        if runtime.get_bool("auto_tags", config.settings.auto_tags) and tags:
             out.tags = self.tags.apply(asset_id, tags)
             out.metadata["tags_applied"] = out.tags
         elif tags:
@@ -172,7 +172,7 @@ class MetadataService:
             metadata.asset_description(asset),
             description,
             row.get("description_written"),
-            enabled=config.settings.auto_description,
+            enabled=runtime.get_bool("auto_description", config.settings.auto_description),
         )
         out.metadata["description_action"] = action
         if action == "write":

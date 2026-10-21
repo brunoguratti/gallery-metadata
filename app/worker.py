@@ -13,7 +13,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-from . import config
+from . import config, runtime
 from .db import Store
 from .immich import ImmichClient
 from .service import MetadataService
@@ -135,7 +135,7 @@ class Worker:
             # the nightly scheduler job and the manual /api/run endpoint ask for
             # a batch, so Immich ML and Whisper are not fighting all night.
             # GALLERY_AUTO_DRAIN=1 restores a continuously draining worker.
-            if run_requested or config.settings.auto_drain:
+            if run_requested or runtime.get_bool("auto_drain", config.settings.auto_drain):
                 claimed = self.drain(run_limit or config.settings.batch_size)
                 self._sleep(config.settings.poll_seconds if claimed == 0 else min(5, config.settings.poll_seconds))
             else:

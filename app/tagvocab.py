@@ -18,7 +18,7 @@ import math
 import re
 from typing import Any
 
-from . import config, metadata
+from . import config, metadata, runtime
 from .db import Store
 from .gateway import GatewayClient, GatewayError
 from .immich import ImmichClient, ImmichError
@@ -159,7 +159,7 @@ class TagVocabulary:
                         similarity = cosine(query, vector)
                         if similarity > best_sim:
                             best_sim, best_name = similarity, candidate
-                    if best_name and best_name != name and best_sim >= config.settings.tag_match_threshold:
+                    if best_name and best_name != name and best_sim >= runtime.get_float("tag_match_threshold", config.settings.tag_match_threshold):
                         self.store.alias_put(name, best_name)
                         aliases[name] = best_name
                         mapping[name] = best_name
@@ -174,7 +174,7 @@ class TagVocabulary:
         return mapping
 
     def apply(self, asset_id: str, raw_tags: list[str]) -> list[str]:
-        cleaned = metadata.sanitize_tags(raw_tags, limit=config.settings.max_tags)
+        cleaned = metadata.sanitize_tags(raw_tags, limit=runtime.get_int("max_tags", config.settings.max_tags))
         if not cleaned:
             return []
         # One fresh vocabulary view per asset.

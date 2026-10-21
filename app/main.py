@@ -16,7 +16,7 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from . import config
+from . import config, runtime
 from .db import Store
 from .gateway import GatewayClient
 from .immich import ImmichClient, ImmichError
@@ -64,6 +64,7 @@ async def lifespan(_: FastAPI):
 
     store = Store(config.settings.db_dsn)
     store.open()
+    runtime.load(store)
     immich = ImmichClient()
     gateway = GatewayClient()
     service = MetadataService(store, immich, gateway)
@@ -91,6 +92,21 @@ app = FastAPI(
 class RunRequest(BaseModel):
     limit: int | None = Field(default=None, ge=1, le=500)
     sync: bool = True
+
+
+class SettingsRequest(BaseModel):
+    auto_tags: bool | None = None
+    auto_description: bool | None = None
+    auto_drain: bool | None = None
+    max_tags: int | None = Field(default=None, ge=1, le=50)
+    ai_language: str | None = Field(default=None, max_length=16)
+    tag_match_threshold: float | None = Field(default=None, ge=0.5, le=0.99)
+
+
+class RequeueRequest(BaseModel):
+    window: Literal["24h", "7d", "30d", "all"] = "24h"
+    limit: int | None = Field(default=None, ge=1, le=2000)
+    sync: bool = False
 
 
 class AssetActionRequest(BaseModel):
@@ -204,6 +220,61 @@ def run(
         _worker().request_sync()
     _worker().request_run(effective_limit)
     return {"accepted": True, "action": "run", "limit": effective_limit, "sync": request.sync}
+
+
+def _settings_payload() -> dict[str, Any]:
+    return {
+        "effective": {
+            "auto_tags": runtime.get_bool("auto_tags", config.settings.auto_tags),
+            "auto_description": runtime.get_bool("auto_description", config.settings.auto_description),
+            "auto_drain": runtime.get_bool("auto_drain", config.settings.auto_drain),
+            "max_tags": runtime.get_int("max_tags", config.settings.max_tags),
+            "ai_language": runtime.get_str("ai_language", config.settings.ai_language),
+            "tag_match_threshold": runtime.get_float(
+                "tag_match_threshold", config.settings.tag_match_threshold
+            ),
+            "vision_model": config.settings.vision_model,
+            "tag_model": config.settings.tag_model,
+            "embed_model": config.settings.embed_model,
+            "whisper_model": config.settings.whisper_model,
+            "description_max_chars": config.settings.description_max_chars,
+            "max_video_seconds": config.settings.max_video_seconds,
+            "sync_interval_seconds": config.settings.sync_interval_seconds,
+        },
+        "overrides": runtime.overrides(),
+        "overridable": sorted(runtime.OVERRIDABLE),
+    }
+
+
+@app.get("/api/settings")
+def settings_get() -> dict[str, Any]:
+    return _settings_payload()
+
+
+@app.put("/api/settings")
+def settings_put(request: SettingsRequest) -> dict[str, Any]:
+    try:
+        runtime.set_many(_store(), request.model_dump(exclude_unset=True))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _settings_payload()
+
+
+@app.post("/api/requeue")
+def requeue(request: RequeueRequest | None = None) -> dict[str, Any]:
+    _require_configured()
+    request = request or RequeueRequest()
+    count = _store().requeue_window(request.window)
+    if request.sync:
+        _worker().request_sync()
+    # Drain the requeued batch in one pass (the drain loop caps at 500/call).
+    _worker().request_run(request.limit or count or None)
+    return {
+        "accepted": True,
+        "window": request.window,
+        "requeued": count,
+        "limit": request.limit,
+    }
 
 
 @app.post("/api/pause")

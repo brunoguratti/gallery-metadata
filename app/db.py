@@ -270,6 +270,15 @@ class Store:
                 "SELECT min(next_attempt_at) AS next_attempt_at FROM assets "
                 "WHERE status IN ('pending', 'failed') AND attempts < 100"
             ).fetchone()
+            windows = conn.execute(
+                """
+                SELECT
+                    count(*) FILTER (WHERE processed_at >= now() - interval '24 hours')::int AS processed_24h,
+                    count(*) FILTER (WHERE processed_at >= now() - interval '7 days')::int AS processed_7d,
+                    count(*) FILTER (WHERE processed_at >= now() - interval '30 days')::int AS processed_30d
+                FROM assets
+                """
+            ).fetchone()
             recent = conn.execute(
                 "SELECT id, kind, started_at, finished_at, discovered, processed, failed, detail "
                 "FROM runs ORDER BY started_at DESC LIMIT 5"
@@ -281,10 +290,53 @@ class Store:
             "done": counts.get("done", 0),
             "failed": counts.get("failed", 0) + counts.get("dead", 0),
             "skipped": counts.get("skipped", 0),
+            "processing": counts.get("processing", 0),
+            "processed_24h": windows["processed_24h"] if windows else 0,
+            "processed_7d": windows["processed_7d"] if windows else 0,
+            "processed_30d": windows["processed_30d"] if windows else 0,
             "last_processed": last,
             "next_attempt_at": next_row["next_attempt_at"] if next_row else None,
             "recent_runs": recent,
         }
+
+    def requeue_window(self, window: str) -> int:
+        """Requeue processed assets in a time window so they are regenerated."""
+        base = (
+            "UPDATE assets SET status = 'pending', attempts = 0, next_attempt_at = now(), "
+            "last_error = NULL, updated_at = now() WHERE status <> 'processing'"
+        )
+        with self.pool.connection() as conn:
+            if window == "all":
+                result = conn.execute(base)
+            else:
+                hours = {"24h": 24, "7d": 24 * 7, "30d": 24 * 30}.get(window)
+                if hours is None:
+                    raise ValueError(f"unknown window: {window}")
+                result = conn.execute(
+                    base + " AND processed_at >= now() - make_interval(hours => %s)",
+                    (hours,),
+                )
+            return result.rowcount or 0
+
+    # -- runtime settings --------------------------------------------------
+    def settings_all(self) -> dict[str, str]:
+        with self.pool.connection() as conn:
+            rows = conn.execute("SELECT key, value FROM settings").fetchall()
+        return {row["key"]: row["value"] for row in rows}
+
+    def setting_put(self, key: str, value: str) -> None:
+        with self.pool.connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO settings (key, value) VALUES (%s, %s)
+                ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()
+                """,
+                (key, value),
+            )
+
+    def setting_delete(self, key: str) -> None:
+        with self.pool.connection() as conn:
+            conn.execute("DELETE FROM settings WHERE key = %s", (key,))
 
     def list_assets(self, *, status: str | None, limit: int, offset: int) -> list[dict[str, Any]]:
         sql = """
