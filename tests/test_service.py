@@ -80,7 +80,7 @@ class ServiceTests(unittest.TestCase):
             "originalFileName": "IMG_1.HEIC",
             "localDateTime": "2026-01-01T12:00:00Z",
             "updatedAt": "2026-01-01T12:00:00Z",
-            "description": "",
+            "exifInfo": {"description": ""},
             "tags": [],
             "people": [],
         }
@@ -102,7 +102,7 @@ class ServiceTests(unittest.TestCase):
             "originalFileName": "IMG_2.HEIC",
             "localDateTime": "2026-01-01T12:00:00Z",
             "updatedAt": "2026-01-01T12:00:00Z",
-            "description": "Written by a human.",
+            "exifInfo": {"description": "Written by a human."},
             "tags": [{"id": "tag-ai", "value": "AI"}],
             "people": [],
         }

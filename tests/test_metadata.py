@@ -47,6 +47,16 @@ class MetadataTests(unittest.TestCase):
         self.assertLessEqual(len(metadata.clamp_text(text, 18)), 19)
         self.assertFalse(metadata.clamp_text(text, 18).endswith(" "))
 
+    def test_asset_description_reads_exif_info(self) -> None:
+        self.assertEqual(metadata.asset_description({"exifInfo": {"description": "human"}}), "human")
+        self.assertEqual(metadata.asset_description({"exifInfo": None}), "")
+        self.assertEqual(metadata.asset_description({}), "")
+        # A top-level value is only a fallback for older payloads.
+        self.assertEqual(
+            metadata.asset_description({"exifInfo": {"description": "exif"}, "description": "top"}),
+            "exif",
+        )
+
     def test_prompt_carries_context_and_language(self) -> None:
         messages = metadata.build_analysis_messages(
             {

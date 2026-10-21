@@ -268,7 +268,7 @@ class MetadataService:
             out.metadata["tags_skipped"] = "GALLERY_AUTO_TAGS is off"
 
         action = metadata.description_action(
-            asset.get("description"),
+            metadata.asset_description(asset),
             description,
             row.get("description_written"),
             enabled=config.settings.auto_description,

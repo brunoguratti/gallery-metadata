@@ -151,6 +151,17 @@ def analysis_language(value: str) -> str:
     return _LANGUAGE_LABELS.get(value.strip().lower(), value.strip() or "English")
 
 
+def asset_description(asset: dict[str, Any]) -> str:
+    """Immich exposes the asset description inside ``exifInfo``, not at the top level."""
+    exif = asset.get("exifInfo") or {}
+    if isinstance(exif, dict):
+        value = exif.get("description")
+        if isinstance(value, str):
+            return value.strip()
+    value = asset.get("description")
+    return value.strip() if isinstance(value, str) else ""
+
+
 def _people_names(asset: dict[str, Any]) -> list[str]:
     names: list[str] = []
     for person in asset.get("people") or []:
@@ -194,7 +205,7 @@ def build_analysis_messages(
     existing = _existing_tags(asset)
     if existing:
         notes.append("Existing tags: " + ", ".join(existing))
-    current_description = str(asset.get("description") or "").strip()
+    current_description = asset_description(asset)
     if current_description:
         notes.append("Current description: " + current_description)
 
