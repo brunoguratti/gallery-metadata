@@ -161,11 +161,16 @@ class MetadataService:
                     max_chars=config.settings.description_max_chars,
                     max_transcript_chars=config.settings.max_transcript_chars,
                 )
+                # Command A reasons before answering, and Cohere's compat endpoint
+                # only strips that trace from the content when the completion
+                # finishes. A low cap truncates it and the raw reasoning becomes
+                # the content, which clean_summary then rejects. Budget for the
+                # trace plus the answer.
                 summary = self.gateway.chat_text(
                     messages,
                     model=config.settings.summary_model,
                     temperature=0.0,
-                    max_tokens=400,
+                    max_tokens=1500,
                 ).strip()
             except GatewayError as exc:
                 log.warning("video summary failed for %s: %s", asset_id, exc)
