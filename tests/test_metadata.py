@@ -92,7 +92,7 @@ class MetadataTests(unittest.TestCase):
             max_chars=1000,
             max_transcript_chars=1000,
         )
-        self.assertIn("2 to 4 sentences", messages[0]["content"])
+        self.assertIn("3 to 6 sentences", messages[0]["content"])
         self.assertIn("Brazilian Portuguese", messages[0]["content"])
         self.assertIn("Do not explain your reasoning", messages[0]["content"])
         # The instruction is repeated at the end of the user turn, where the model

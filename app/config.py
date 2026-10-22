@@ -63,7 +63,7 @@ class Settings:
     tag_parent: str = _env("GALLERY_TAG_PARENT", "")
     tag_color: str = _env("GALLERY_TAG_COLOR", "#8b5cf6")
     max_tags: int = max(1, min(20, _int("GALLERY_MAX_TAGS", 8)))
-    description_max_chars: int = max(80, min(1000, _int("GALLERY_DESCRIPTION_MAX_CHARS", 240)))
+    description_max_chars: int = max(80, min(4000, _int("GALLERY_DESCRIPTION_MAX_CHARS", 240)))
     auto_description: bool = _bool("GALLERY_AUTO_DESCRIPTION", True)
     auto_tags: bool = _bool("GALLERY_AUTO_TAGS", True)
 

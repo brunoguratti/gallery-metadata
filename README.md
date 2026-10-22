@@ -34,9 +34,9 @@ Immich API ──(preview/original, scoped key)──▶ gallery-metadata
   human-written description is never overwritten. The text the worker used is still
   stored in the worker database for inspection (`visual_caption`,
   `generated_description`, `description_written`).
-  Photos use the `moondream` caption as-is. Videos use one Cohere summary of the
+  Photos use the `moondream` caption as-is. Videos use one summary of the
   ordered frame captions plus transcript, so a whole clip is represented instead of
-  one thumbnail. `GALLERY_DESCRIPTION_MAX_CHARS` (default 240, set to 1000 in
+  one thumbnail. `GALLERY_DESCRIPTION_MAX_CHARS` (default 240, set to 1600 in
   `home-platform`) is the only truncation.
 - **Tags are flat and replaced per asset.** The worker creates flat tags such as
   `park` and consolidates near-duplicates (`dogs` → `dog`) against the existing
@@ -155,9 +155,9 @@ full list. The important ones:
 | `GALLERY_AI_GATEWAY_TOKEN` | — | minted by the setup script |
 | `GALLERY_VISION_MODEL` | `moondream` | must exist in the gateway catalog; captions photos and video frames |
 | `GALLERY_TAG_MODEL` | `llama3.2:3b` | text-only model; never point at the VLM |
-| `GALLERY_SUMMARY_MODEL` | `command-a-plus-05-2026` | Cohere model that consolidates video frame captions + transcript |
+| `GALLERY_SUMMARY_MODEL` | `command-a-plus-05-2026` | text model that consolidates video frame captions + transcript (any catalog model; `nvidia/nemotron-3-ultra-550b-a55b:free` in `home-platform`) |
 | `GALLERY_AI_LANGUAGE` | `en` | language the **tags and video summaries** are written in (`pt-br`, `en`, …); photo captions keep moondream's language |
-| `GALLERY_DESCRIPTION_MAX_CHARS` | `240` | cap on the description written to Immich; raise it so a long caption or summary is not truncated (set to `1000` in `home-platform`)|
+| `GALLERY_DESCRIPTION_MAX_CHARS` | `240` | cap on the description written to Immich; raise it so a long caption or summary is not truncated (set to `1600` in `home-platform`)|
 | `GALLERY_VIDEO_SUMMARY` | `1` | `0` disables frame sampling and uses the thumbnail caption |
 | `GALLERY_VIDEO_FRAMES` | `6` | maximum sampled frames; duration scales the actual count from 3 to 6 |
 | `GALLERY_VIDEO_FRAME_MAX_WIDTH` | `768` | longest side of each sampled JPEG |
