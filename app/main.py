@@ -77,6 +77,7 @@ async def lifespan(_: FastAPI):
         yield
     finally:
         worker.stop()
+        service.close()
         immich.close()
         gateway.close()
         store.close()
@@ -210,6 +211,18 @@ def status() -> dict[str, Any]:
             "max_video_seconds": config.settings.max_video_seconds,
             "video_frames": config.settings.video_frames,
             "max_attempts": config.settings.max_attempts,
+            "geocode": {
+                "enabled": config.settings.geocode_enabled,
+                "url": config.settings.geocoder_url,
+                "configured": bool(
+                    config.settings.geocode_enabled and config.settings.geocoder_user_agent
+                ),
+                "fields": [
+                    name
+                    for name in ("place", "street", "area", "city", "region", "country")
+                    if getattr(config.settings, f"geocode_{name}")
+                ],
+            },
         },
     }
 

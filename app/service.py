@@ -11,6 +11,7 @@ from typing import Any
 from . import config, media, metadata, runtime, transcribe
 from .db import Store
 from .gateway import GatewayClient, GatewayError
+from .geocode import Geocoder, PlaceTags, asset_gps
 from .immich import ImmichClient, ImmichError
 from .tagvocab import TagVocabulary
 
@@ -21,6 +22,11 @@ class ServiceError(RuntimeError):
     pass
 
 
+def _previous_place_tags(row: dict[str, Any]) -> list[Any]:
+    value = row.get("place_tags")
+    return value if isinstance(value, list) else []
+
+
 @dataclass
 class Outcome:
     status: str = "done"
@@ -29,6 +35,7 @@ class Outcome:
     generated_description: str | None = None
     description_written: str | None = None
     tags: list[str] = field(default_factory=list)
+    place_tags: list[list[str]] | None = None
     transcript: str | None = None
     transcript_language: str | None = None
     duration_s: float | None = None
@@ -42,6 +49,11 @@ class MetadataService:
         self.immich = immich
         self.gateway = gateway
         self.tags = TagVocabulary(store, immich, gateway)
+        self.geocoder = Geocoder(store=store)
+        self.places = PlaceTags(immich)
+
+    def close(self) -> None:
+        self.geocoder.close()
 
     def _visual_caption(self, asset: dict[str, Any]) -> tuple[str | None, str | None]:
         asset_id = str(asset["id"])
@@ -199,6 +211,35 @@ class MetadataService:
             out.metadata["caption_error"] = error
         return caption
 
+    def _geocode(self, asset: dict[str, Any], row: dict[str, Any], out: Outcome) -> None:
+        """Add place/street/area tags from the asset's EXIF GPS, best-effort.
+
+        Geocoding never fails an asset: a geocoder outage leaves it untagged and
+        the next process retries.
+        """
+        asset_id = str(asset["id"])
+        gps = asset_gps(asset)
+        if gps is None:
+            out.place_tags = []
+            return
+        lat, lon = gps
+        try:
+            pairs = self.geocoder.reverse(lat, lon)
+        except Exception as exc:  # noqa: BLE001 — must not break the pipeline
+            log.warning("geocoding failed for %s: %s", asset_id, exc)
+            out.metadata["geocode_error"] = f"{type(exc).__name__}: {exc}"
+            return
+        out.metadata["geocode"] = {"lat": lat, "lon": lon, "count": len(pairs or [])}
+        try:
+            applied = self.places.apply(asset_id, pairs or [], previous=_previous_place_tags(row))
+        except Exception as exc:  # noqa: BLE001 — tags are best-effort too
+            log.warning("place tagging failed for %s: %s", asset_id, exc)
+            out.metadata["geocode_error"] = f"{type(exc).__name__}: {exc}"
+            return
+        out.place_tags = applied
+        if applied:
+            out.metadata["place_tags"] = applied
+
     def process(self, row: dict[str, Any]) -> Outcome:
         if not self.immich.configured:
             raise ServiceError("GALLERY_METADATA_IMMICH_API_KEY is not set")
@@ -290,6 +331,9 @@ class MetadataService:
         elif tags:
             out.metadata["tags_generated"] = tags
             out.metadata["tags_skipped"] = "GALLERY_AUTO_TAGS is off"
+
+        if self.geocoder.configured:
+            self._geocode(asset, row, out)
 
         action = metadata.description_action(
             metadata.asset_description(asset),

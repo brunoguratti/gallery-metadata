@@ -100,5 +100,25 @@ class Settings:
     visual_threshold: float = min(1.2, max(0.1, _float("GALLERY_VISUAL_THRESHOLD", 0.90)))
     visual_limit: int = max(1, min(200, _int("GALLERY_VISUAL_LIMIT", 24)))
 
+    # Reverse geocoding via an OSM Nominatim endpoint: turn an asset's EXIF GPS
+    # into hierarchical place tags (place/High Park, street/Queen St W, area/…).
+    # Off by default, and inert without a User-Agent (required by the usage
+    # policy). Immich's own geocoder stays city-only; these are ordinary tags.
+    geocode_enabled: bool = _bool("GALLERY_GEOCODE_ENABLED", False)
+    geocoder_url: str = _env("GALLERY_GEOCODER_URL", "https://nominatim.openstreetmap.org").rstrip("/")
+    geocoder_user_agent: str = _env("GALLERY_GEOCODER_USER_AGENT")
+    geocoder_min_interval_seconds: float = max(0.0, _float("GALLERY_GEOCODER_MIN_INTERVAL_SECONDS", 1.1))
+    geocoder_timeout_seconds: float = max(5.0, _float("GALLERY_GEOCODER_TIMEOUT_SECONDS", 20))
+    geocode_language: str = _env("GALLERY_GEOCODE_LANGUAGE", "en")
+    geocode_zoom: int = max(3, min(18, _int("GALLERY_GEOCODE_ZOOM", 18)))
+    geocode_cache_decimals: int = max(2, min(7, _int("GALLERY_GEOCODE_CACHE_DECIMALS", 4)))
+    geocode_place: bool = _bool("GALLERY_GEOCODE_PLACE", True)
+    geocode_street: bool = _bool("GALLERY_GEOCODE_STREET", True)
+    geocode_area: bool = _bool("GALLERY_GEOCODE_AREA", True)
+    geocode_city: bool = _bool("GALLERY_GEOCODE_CITY", False)
+    geocode_region: bool = _bool("GALLERY_GEOCODE_REGION", False)
+    geocode_country: bool = _bool("GALLERY_GEOCODE_COUNTRY", False)
+    geocode_parent_color: str = _env("GALLERY_GEOCODE_PARENT_COLOR", "#0ea5e9")
+
 
 settings = Settings()

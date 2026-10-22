@@ -21,11 +21,15 @@ CREATE TABLE IF NOT EXISTS assets (
     transcript_language  text,
     duration_s           double precision,
     tags                 jsonb NOT NULL DEFAULT '[]'::jsonb,
+    place_tags           jsonb NOT NULL DEFAULT '[]'::jsonb,
     metadata             jsonb NOT NULL DEFAULT '{}'::jsonb,
     processed_at         timestamptz,
     created_at           timestamptz NOT NULL DEFAULT now(),
     updated_at           timestamptz NOT NULL DEFAULT now()
 );
+
+-- Added after the first release, so keep it idempotent for existing databases.
+ALTER TABLE assets ADD COLUMN IF NOT EXISTS place_tags jsonb NOT NULL DEFAULT '[]'::jsonb;
 
 CREATE INDEX IF NOT EXISTS assets_work_idx
     ON assets (status, next_attempt_at, created_at);
@@ -38,6 +42,16 @@ CREATE TABLE IF NOT EXISTS tag_cache (
     name       text PRIMARY KEY,
     tag_id     text NOT NULL,
     updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- Reverse-geocode cache: a rounded coordinate -> the (parent, child) place tag
+-- pairs and the raw Nominatim answer. Shared across restarts so a public
+-- Nominatim instance is queried once per distinct spot, not once per asset.
+CREATE TABLE IF NOT EXISTS geocode_cache (
+    coord      text PRIMARY KEY,
+    pairs      jsonb NOT NULL DEFAULT '[]'::jsonb,
+    payload    jsonb,
+    fetched_at timestamptz NOT NULL DEFAULT now()
 );
 
 -- One row per discovery or drain run, for the status endpoint and troubleshooting.

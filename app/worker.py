@@ -212,6 +212,7 @@ class Worker:
                             transcript_language=outcome.transcript_language,
                             duration_s=outcome.duration_s,
                             metadata=outcome.metadata,
+                            place_tags=outcome.place_tags,
                         )
                     processed += 1
                     self.state.last_error = None

@@ -196,6 +196,7 @@ class Store:
         transcript_language: str | None,
         duration_s: float | None,
         metadata: dict[str, Any] | None = None,
+        place_tags: list[Any] | None = None,
     ) -> None:
         with self.pool.connection() as conn:
             conn.execute(
@@ -207,6 +208,7 @@ class Store:
                     generated_description = %s,
                     description_written = COALESCE(%s, description_written),
                     tags = %s,
+                    place_tags = COALESCE(%s, place_tags),
                     transcript = %s,
                     transcript_language = %s,
                     duration_s = %s,
@@ -223,6 +225,7 @@ class Store:
                     generated_description,
                     description_written,
                     Jsonb(tags),
+                    Jsonb(place_tags) if place_tags is not None else None,
                     transcript,
                     transcript_language,
                     duration_s,
@@ -498,6 +501,63 @@ class Store:
     def tag_cache_clear(self) -> None:
         with self.pool.connection() as conn:
             conn.execute("DELETE FROM tag_cache")
+
+    # -- place tags / geocoding -------------------------------------------
+    def set_place_tags(self, asset_id: str, place_tags: list[Any]) -> None:
+        with self.pool.connection() as conn:
+            conn.execute(
+                "UPDATE assets SET place_tags = %s, updated_at = now() WHERE asset_id = %s",
+                (Jsonb(place_tags), asset_id),
+            )
+
+    def assets_for_geocode(self, *, limit: int = 0, only_missing: bool = True) -> list[dict[str, Any]]:
+        """Assets to (re)geocode, newest first. Never touches ``processing`` rows."""
+        sql = "SELECT asset_id, place_tags FROM assets WHERE status <> 'processing'"
+        if only_missing:
+            sql += " AND jsonb_array_length(place_tags) = 0"
+        sql += " ORDER BY processed_at DESC NULLS LAST, asset_id"
+        params: tuple[Any, ...] = ()
+        if limit and limit > 0:
+            sql += " LIMIT %s"
+            params = (limit,)
+        with self.pool.connection() as conn:
+            return conn.execute(sql, params).fetchall()
+
+    def geocode_cache_get(self, coord: str) -> list[list[str]] | None:
+        with self.pool.connection() as conn:
+            row = conn.execute(
+                "SELECT pairs FROM geocode_cache WHERE coord = %s", (coord,)
+            ).fetchone()
+        if not row:
+            return None
+        pairs = row["pairs"]
+        if isinstance(pairs, str):
+            try:
+                pairs = json.loads(pairs)
+            except (TypeError, ValueError):
+                return None
+        if not isinstance(pairs, list):
+            return None
+        return [[str(pair[0]), str(pair[1])] for pair in pairs if isinstance(pair, (list, tuple)) and len(pair) == 2]
+
+    def geocode_cache_put(
+        self, coord: str, pairs: list[list[str]], payload: dict[str, Any] | None
+    ) -> None:
+        with self.pool.connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO geocode_cache (coord, pairs, payload) VALUES (%s, %s, %s)
+                ON CONFLICT (coord) DO UPDATE SET
+                    pairs = EXCLUDED.pairs,
+                    payload = EXCLUDED.payload,
+                    fetched_at = now()
+                """,
+                (coord, Jsonb(pairs), Jsonb(payload) if payload else None),
+            )
+
+    def geocode_cache_clear(self) -> None:
+        with self.pool.connection() as conn:
+            conn.execute("DELETE FROM geocode_cache")
 
     # -- runs --------------------------------------------------------------
     def start_run(self, kind: str, detail: dict[str, Any] | None = None) -> int:

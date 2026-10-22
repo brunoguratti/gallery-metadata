@@ -61,11 +61,17 @@ class TagVocabulary:
     def _load_tags(self, *, force: bool = False) -> dict[str, dict[str, Any]]:
         if self._flat is not None and not force:
             return self._flat
+        tags = self.immich.list_tags()
+        # A tag that is a parent of something is structural (the geocoder's
+        # place/street/area roots) and must not become an AI tag candidate.
+        parent_ids = {str(tag.get("parentId")) for tag in tags if tag.get("parentId")}
         flat: dict[str, dict[str, Any]] = {}
-        for tag in self.immich.list_tags():
+        for tag in tags:
             # Hierarchy tags (the old AI/ tree) are ignored: only flat tags are
             # candidates for reuse. Generic words are not offered back either.
             if tag.get("parentId"):
+                continue
+            if str(tag.get("id")) in parent_ids:
                 continue
             name = normalize(str(tag.get("name") or tag.get("value") or ""))
             if name and name not in flat and name not in metadata.STOP_TAGS:
