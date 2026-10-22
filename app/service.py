@@ -164,13 +164,14 @@ class MetadataService:
                 # Command A reasons before answering, and Cohere's compat endpoint
                 # only strips that trace from the content when the completion
                 # finishes. A low cap truncates it and the raw reasoning becomes
-                # the content, which clean_summary then rejects. Budget for the
-                # trace plus the answer.
+                # the content, which clean_summary then rejects. The trace length
+                # varies run to run, so leave a generous ceiling: max_tokens is a
+                # cap, not a target, and only actual tokens are billed.
                 summary = self.gateway.chat_text(
                     messages,
                     model=config.settings.summary_model,
                     temperature=0.0,
-                    max_tokens=1500,
+                    max_tokens=4096,
                 ).strip()
             except GatewayError as exc:
                 log.warning("video summary failed for %s: %s", asset_id, exc)
