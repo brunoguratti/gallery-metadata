@@ -164,8 +164,8 @@ class MetadataService:
                 summary = self.gateway.chat_text(
                     messages,
                     model=config.settings.summary_model,
-                    temperature=0.2,
-                    max_tokens=700,
+                    temperature=0.0,
+                    max_tokens=400,
                 ).strip()
             except GatewayError as exc:
                 log.warning("video summary failed for %s: %s", asset_id, exc)

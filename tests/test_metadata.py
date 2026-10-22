@@ -94,6 +94,10 @@ class MetadataTests(unittest.TestCase):
         )
         self.assertIn("2 to 4 sentences", messages[0]["content"])
         self.assertIn("Brazilian Portuguese", messages[0]["content"])
+        self.assertIn("Do not explain your reasoning", messages[0]["content"])
+        # The instruction is repeated at the end of the user turn, where the model
+        # attends to it most, so it answers with the description, not its analysis.
+        self.assertIn("Write the description now", messages[1]["content"])
         self.assertIn("1. [2s] A girl runs.", messages[1]["content"])
         self.assertIn("2. [8s] She reaches a swing.", messages[1]["content"])
         self.assertIn("Watch me!", messages[1]["content"])
