@@ -53,6 +53,26 @@ class ImmichClientTests(unittest.TestCase):
         self.assertEqual(seen_pages, [1, 2])
         client.close()
 
+    def test_search_skips_hidden_assets(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                json={
+                    "assets": {
+                        "items": [
+                            {"id": "visible", "type": "IMAGE", "visibility": "timeline"},
+                            {"id": "motion", "type": "VIDEO", "visibility": "hidden"},
+                        ],
+                        "nextPage": None,
+                    }
+                },
+            )
+
+        http = httpx.Client(transport=httpx.MockTransport(handler), base_url="http://immich")
+        client = ImmichClient("http://immich", "secret", client=http)
+        self.assertEqual([item["id"] for item in client.iter_assets()], ["visible"])
+        client.close()
+
     def test_description_falls_back_to_put(self) -> None:
         methods: list[str] = []
 

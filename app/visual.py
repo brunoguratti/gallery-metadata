@@ -69,6 +69,24 @@ def _encode_text(query: str, model: str, language: str | None) -> str:
         raise VisualSearchError("machine learning returned no embedding") from exc
 
 
+def _encode_image(image_bytes: bytes, model: str) -> str:
+    entries = {"clip": {"visual": {"modelName": model}}}
+    try:
+        with httpx.Client(timeout=httpx.Timeout(120.0, read=600.0)) as client:
+            response = client.post(
+                f"{config.settings.visual_ml_url}/predict",
+                data={"entries": json.dumps(entries)},
+                files={"image": ("reference.jpg", image_bytes, "image/jpeg")},
+            )
+        response.raise_for_status()
+    except httpx.HTTPError as exc:
+        raise VisualSearchError(f"machine learning unavailable: {exc}") from exc
+    try:
+        return str(response.json()["clip"])
+    except (KeyError, ValueError) as exc:
+        raise VisualSearchError("machine learning returned no embedding") from exc
+
+
 def _score(dsn: str, vector: str, limit: int) -> list[dict[str, Any]]:
     sql = """
         SELECT s."assetId"::text AS asset_id,
@@ -122,7 +140,37 @@ def search(
     matches = [row for row in scored if row["distance"] <= threshold][:limit]
 
     return {
+        "source": "text",
         "query": query,
+        "model": model,
+        "threshold": threshold,
+        "scanned": len(scored),
+        "matches": matches,
+    }
+
+
+def search_image(
+    image_bytes: bytes,
+    *,
+    threshold: float | None = None,
+    limit: int | None = None,
+) -> dict[str, Any]:
+    """Score an uploaded reference image against the library's CLIP vectors."""
+    if not image_bytes:
+        raise VisualSearchError("image is required")
+    if not config.settings.immich_db_dsn:
+        raise VisualSearchError("GALLERY_IMMICH_DB_DSN is not set")
+
+    limit = max(1, min(200, limit or config.settings.visual_limit))
+    threshold = config.settings.visual_threshold if threshold is None else threshold
+
+    model = _clip_model(config.settings.immich_db_dsn)
+    vector = _encode_image(image_bytes, model)
+    scored = _score(config.settings.immich_db_dsn, vector, max(limit * 4, 100))
+    matches = [row for row in scored if row["distance"] <= threshold][:limit]
+
+    return {
+        "source": "image",
         "model": model,
         "threshold": threshold,
         "scanned": len(scored),

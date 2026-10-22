@@ -87,6 +87,11 @@ class ImmichClient:
 
         The page shape is stable in v3.3 and much easier to reason about than the
         cursor shape. It is used only for inventory; no asset fields are cached.
+
+        Hidden assets are skipped. Immich marks Live Photo motion clips and other
+        internal assets as hidden, and deliberately never generates thumbnails or
+        smart-search data for them, so they can only produce empty or nonsensical
+        descriptions and tags.
         """
         page = 1
         while True:
@@ -101,6 +106,8 @@ class ImmichClient:
             assets = data.get("assets") or {}
             items = assets.get("items") or []
             for item in items:
+                if item.get("visibility") == "hidden":
+                    continue
                 yield item
             next_page = assets.get("nextPage")
             if not next_page:

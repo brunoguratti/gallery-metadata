@@ -315,23 +315,25 @@ class Store:
             "recent_runs": recent,
         }
 
-    def requeue_window(self, window: str) -> int:
+    def requeue_window(self, window: str, *, asset_type: str | None = None) -> int:
         """Requeue processed assets in a time window so they are regenerated."""
-        base = (
+        clauses = ["status <> 'processing'"]
+        params: list[object] = []
+        if asset_type:
+            clauses.append("asset_type = %s")
+            params.append(asset_type)
+        if window != "all":
+            hours = {"24h": 24, "7d": 24 * 7, "30d": 24 * 30}.get(window)
+            if hours is None:
+                raise ValueError(f"unknown window: {window}")
+            clauses.append("processed_at >= now() - make_interval(hours => %s)")
+            params.append(hours)
+        statement = (
             "UPDATE assets SET status = 'pending', attempts = 0, next_attempt_at = now(), "
-            "last_error = NULL, updated_at = now() WHERE status <> 'processing'"
+            "last_error = NULL, updated_at = now() WHERE " + " AND ".join(clauses)
         )
         with self.pool.connection() as conn:
-            if window == "all":
-                result = conn.execute(base)
-            else:
-                hours = {"24h": 24, "7d": 24 * 7, "30d": 24 * 30}.get(window)
-                if hours is None:
-                    raise ValueError(f"unknown window: {window}")
-                result = conn.execute(
-                    base + " AND processed_at >= now() - make_interval(hours => %s)",
-                    (hours,),
-                )
+            result = conn.execute(statement, tuple(params))
             return result.rowcount or 0
 
     # -- runtime settings --------------------------------------------------

@@ -7,6 +7,8 @@ for health checks, discovery, queue inspection and manual runs.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import logging
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -105,12 +107,14 @@ class SettingsRequest(BaseModel):
 
 class RequeueRequest(BaseModel):
     window: Literal["24h", "7d", "30d", "all"] = "24h"
+    asset_type: Literal["IMAGE", "VIDEO"] | None = None
     limit: int | None = Field(default=None, ge=1, le=2000)
     sync: bool = False
 
 
 class VisualSearchRequest(BaseModel):
-    query: str = Field(min_length=1, max_length=500)
+    query: str | None = Field(default=None, max_length=500)
+    image_b64: str | None = Field(default=None, description="base64 JPEG/PNG reference image")
     language: str | None = Field(default=None, max_length=16)
     threshold: float | None = Field(default=None, ge=0.1, le=1.2)
     limit: int | None = Field(default=None, ge=1, le=100)
@@ -195,6 +199,7 @@ def status() -> dict[str, Any]:
             "immich_url": config.settings.immich_url,
             "vision_model": config.settings.vision_model,
             "tag_model": config.settings.tag_model,
+            "summary_model": config.settings.summary_model,
             "whisper_model": config.settings.whisper_model,
             "ai_language": config.settings.ai_language,
             "tag_parent": config.settings.tag_parent,
@@ -203,6 +208,7 @@ def status() -> dict[str, Any]:
             "auto_drain": config.settings.auto_drain,
             "sync_interval_seconds": config.settings.sync_interval_seconds,
             "max_video_seconds": config.settings.max_video_seconds,
+            "video_frames": config.settings.video_frames,
             "max_attempts": config.settings.max_attempts,
         },
     }
@@ -242,10 +248,13 @@ def _settings_payload() -> dict[str, Any]:
             ),
             "vision_model": config.settings.vision_model,
             "tag_model": config.settings.tag_model,
+            "summary_model": config.settings.summary_model,
             "embed_model": config.settings.embed_model,
             "whisper_model": config.settings.whisper_model,
             "description_max_chars": config.settings.description_max_chars,
             "max_video_seconds": config.settings.max_video_seconds,
+            "video_summary": config.settings.video_summary,
+            "video_frames": config.settings.video_frames,
             "sync_interval_seconds": config.settings.sync_interval_seconds,
         },
         "overrides": runtime.overrides(),
@@ -271,7 +280,7 @@ def settings_put(request: SettingsRequest) -> dict[str, Any]:
 def requeue(request: RequeueRequest | None = None) -> dict[str, Any]:
     _require_configured()
     request = request or RequeueRequest()
-    count = _store().requeue_window(request.window)
+    count = _store().requeue_window(request.window, asset_type=request.asset_type)
     if request.sync:
         _worker().request_sync()
     # Drain the requeued batch in one pass (the drain loop caps at 500/call).
@@ -279,23 +288,49 @@ def requeue(request: RequeueRequest | None = None) -> dict[str, Any]:
     return {
         "accepted": True,
         "window": request.window,
+        "asset_type": request.asset_type,
         "requeued": count,
         "limit": request.limit,
     }
 
 
+_MAX_REFERENCE_BYTES = 10 * 1024 * 1024
+
+
+def _decode_reference(value: str) -> bytes:
+    if value.startswith("data:"):
+        value = value.split(",", 1)[-1]
+    try:
+        raw = base64.b64decode(value, validate=False)
+    except (ValueError, binascii.Error) as exc:
+        raise HTTPException(status_code=400, detail="image_b64 is not valid base64") from exc
+    if not raw:
+        raise HTTPException(status_code=400, detail="image_b64 is empty")
+    if len(raw) > _MAX_REFERENCE_BYTES:
+        raise HTTPException(status_code=413, detail="reference image is too large (max 10 MB)")
+    return raw
+
+
 @app.post("/api/visual-search")
 def visual_search(request: VisualSearchRequest) -> dict[str, Any]:
-    """Score a text query against Immich's CLIP vectors and cut weak matches."""
+    """Score a text query or a reference image against Immich's CLIP vectors."""
     try:
-        return visual.search(
-            request.query,
-            language=request.language,
-            threshold=request.threshold,
-            limit=request.limit,
-        )
+        if request.image_b64:
+            return visual.search_image(
+                _decode_reference(request.image_b64),
+                threshold=request.threshold,
+                limit=request.limit,
+            )
+        if request.query and request.query.strip():
+            return visual.search(
+                request.query,
+                language=request.language,
+                threshold=request.threshold,
+                limit=request.limit,
+            )
     except visual.VisualSearchError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    raise HTTPException(status_code=400, detail="query or image_b64 is required")
 
 
 @app.get("/api/visual-search/thumbnail/{asset_id}")

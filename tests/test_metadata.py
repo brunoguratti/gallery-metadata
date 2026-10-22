@@ -78,6 +78,61 @@ class MetadataTests(unittest.TestCase):
         self.assertIn("Ana", messages[1]["content"])
         self.assertIn("A girl on a swing.", messages[1]["content"])
 
+    def test_video_summary_prompt_orders_frames_and_includes_transcript(self) -> None:
+        messages = metadata.build_video_summary_messages(
+            {
+                "originalFileName": "IMG_0002.MOV",
+                "duration": "12000",
+                "localDateTime": "2026-08-10T10:00:00Z",
+                "people": [{"name": "Ana"}],
+            },
+            frame_captions=[(2.0, "A girl runs."), (8.0, "She reaches a swing.")],
+            transcript="Watch me!",
+            language="pt-br",
+            max_chars=1000,
+            max_transcript_chars=1000,
+        )
+        self.assertIn("2 to 4 sentences", messages[0]["content"])
+        self.assertIn("Brazilian Portuguese", messages[0]["content"])
+        self.assertIn("1. [2s] A girl runs.", messages[1]["content"])
+        self.assertIn("2. [8s] She reaches a swing.", messages[1]["content"])
+        self.assertIn("Watch me!", messages[1]["content"])
+        self.assertIn("Ana", messages[1]["content"])
+
+    def test_video_fallback_description_is_deterministic(self) -> None:
+        text = metadata.video_fallback_description(
+            ["A girl runs.", "A girl runs.", "She reaches a swing."],
+            "Watch me!",
+            1000,
+        )
+        self.assertEqual(text, "A girl runs. She reaches a swing.")
+        self.assertEqual(metadata.video_fallback_description([], "Only words.", 1000), "Only words.")
+
+    def test_clean_summary_rejects_prompt_analysis(self) -> None:
+        self.assertEqual(
+            metadata.clean_summary(
+                "We need to produce a description of the private family video. Must be 2-4 sentences.",
+                1000,
+            ),
+            "",
+        )
+        self.assertEqual(
+            metadata.clean_summary("The transcript is 'hello'. We need to describe it.", 1000),
+            "",
+        )
+        self.assertEqual(
+            metadata.clean_summary("Description: A child runs through a park.", 1000),
+            "A child runs through a park.",
+        )
+        self.assertEqual(
+            metadata.clean_summary("The video opens on a wooden boardwalk in autumn.", 1000),
+            "A wooden boardwalk in autumn.",
+        )
+        self.assertEqual(
+            metadata.clean_summary("As the camera moves, the view shifts to a tall tree.", 1000),
+            "The view shifts to a tall tree.",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

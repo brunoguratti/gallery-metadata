@@ -52,6 +52,7 @@ class Settings:
     ai_gateway_token: str = _env("GALLERY_AI_GATEWAY_TOKEN")
     vision_model: str = _env("GALLERY_VISION_MODEL", "moondream")
     tag_model: str = _env("GALLERY_TAG_MODEL", "llama3.2:3b")
+    summary_model: str = _env("GALLERY_SUMMARY_MODEL", "command-a-plus-05-2026")
     ai_language: str = _env("GALLERY_AI_LANGUAGE", "en")
 
     whisper_model: str = _env("WHISPER_MODEL", "small")
@@ -82,6 +83,9 @@ class Settings:
     retry_base_seconds: int = max(30, _int("GALLERY_RETRY_BASE_SECONDS", 300))
 
     max_video_seconds: float = max(0.0, _float("GALLERY_MAX_VIDEO_SECONDS", 3600))
+    video_frames: int = max(1, min(8, _int("GALLERY_VIDEO_FRAMES", 6)))
+    video_frame_max_width: int = max(256, min(2048, _int("GALLERY_VIDEO_FRAME_MAX_WIDTH", 768)))
+    video_summary: bool = _bool("GALLERY_VIDEO_SUMMARY", True)
     max_transcript_chars: int = max(1000, _int("GALLERY_MAX_TRANSCRIPT_CHARS", 8000))
     ffmpeg_timeout_seconds: int = max(60, _int("GALLERY_FFMPEG_TIMEOUT_SECONDS", 3600))
     immich_timeout_seconds: float = max(5.0, _float("GALLERY_IMMICH_TIMEOUT_SECONDS", 60))

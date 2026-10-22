@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import unittest
+from unittest.mock import patch
 
+from app import config
+from app.gateway import GatewayError
 from app.service import MetadataService
 
 
@@ -53,6 +56,7 @@ class FakeImmich:
         self.tags = tags if tags is not None else []
         self.created: list[dict] = []
         self.attached: list[tuple[str, list[str]]] = []
+        self.detached: list[tuple[str, list[str]]] = []
         self.updated: list[tuple[str, str]] = []
 
     def get_asset(self, asset_id: str) -> dict:
@@ -73,29 +77,42 @@ class FakeImmich:
     def tag_assets(self, asset_id: str, tag_ids: list[str]) -> None:
         self.attached.append((asset_id, tag_ids))
 
+    def untag_assets(self, tag_id: str, asset_ids: list[str]) -> None:
+        self.detached.append((tag_id, asset_ids))
+
     def update_description(self, asset_id: str, description: str) -> dict:
         self.updated.append((asset_id, description))
         return {**self.asset, "description": description, "updatedAt": "2026-01-02T00:00:00Z"}
 
     def download_original(self, asset_id: str, destination) -> int:
-        raise AssertionError("not used for images")
+        destination.write_bytes(b"original-video")
+        return len(b"original-video")
 
 
 class FakeGateway:
     configured = True
 
-    def __init__(self, chat: str) -> None:
+    def __init__(self, chat: str, *, summary: str = "A summary of the video.") -> None:
         self.chat = chat
+        self.summary = summary
         self.embedded: list[str] = []
+        self.vision_notes: list[str] = []
+        self.chat_models: list[str | None] = []
 
     def describe_image(self, image: bytes, *, note: str = "", model: str | None = None) -> str:
+        self.vision_notes.append(note)
+        if note and note.rstrip().endswith("s"):
+            return f"A frame from {note}."
         return "A family walking through a park."
 
     def embed_texts(self, texts: list[str], *, model: str | None = None) -> list[list[float]]:
         self.embedded.extend(texts)
         return [_vector(text) for text in texts]
 
-    def chat_text(self, messages, **kwargs) -> str:
+    def chat_text(self, messages, *, model: str | None = None, **kwargs) -> str:
+        self.chat_models.append(model)
+        if model == "command-a-plus-05-2026":
+            return self.summary
         return self.chat
 
 
@@ -147,6 +164,18 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(store.aliases.get("canine"), "dog")
         self.assertEqual(immich.attached[0][1], ["tag-dog"])
 
+    def test_hidden_assets_are_skipped(self) -> None:
+        store = FakeStore()
+        asset = _asset("asset-hidden")
+        asset["visibility"] = "hidden"
+        immich = FakeImmich(asset)
+        service = MetadataService(store, immich, FakeGateway('{"description":"x","tags":[]}'))
+        outcome = service.process({"asset_id": "asset-hidden", "description_written": None})
+        self.assertEqual(outcome.status, "skipped")
+        self.assertEqual(outcome.skip_reason, "asset is hidden")
+        self.assertEqual(immich.updated, [])
+        self.assertEqual(immich.attached, [])
+
     def test_never_overwrites_human_description(self) -> None:
         store = FakeStore()
         immich = FakeImmich(_asset("asset-3", description="Written by a human."))
@@ -160,6 +189,92 @@ class ServiceTests(unittest.TestCase):
         self.assertIsNone(outcome.description_written)
         self.assertEqual(immich.updated, [])
         self.assertEqual(outcome.metadata["description_action"], "skip")
+
+    def test_video_uses_frames_plus_transcript_and_replaces_tags(self) -> None:
+        asset = _asset("asset-video")
+        asset["type"] = "VIDEO"
+        asset["duration"] = 12_000
+        asset["originalFileName"] = "asset-video.MOV"
+        immich = FakeImmich(
+            asset,
+            tags=[
+                {"id": "tag-old", "name": "old tag", "value": "old tag"},
+                {"id": "tag-park", "name": "park", "value": "park"},
+            ],
+        )
+        gateway = FakeGateway(
+            '{"description":"ignored","tags":["park"]}',
+            summary="A child runs through a park while the family watches.",
+        )
+        service = MetadataService(FakeStore(), immich, gateway)
+        captured: dict[str, object] = {}
+
+        def fake_frames(source, destination, *, count, **kwargs):
+            destination.mkdir(parents=True, exist_ok=True)
+            captured["temp"] = destination.parent
+            frames = []
+            for index in range(count):
+                path = destination / f"frame-{index}.jpg"
+                path.write_bytes(b"frame-jpeg")
+                frames.append((float(index * 3), path))
+            return frames
+
+        with (
+            patch("app.service.media.extract_audio", side_effect=lambda source, target: target.write_bytes(b"wav") or True),
+            patch("app.service.media.extract_frames", side_effect=fake_frames),
+            patch(
+                "app.service.transcribe.transcribe",
+                return_value={"text": "Look at that!", "language": "en", "duration_s": 12.0},
+            ),
+        ):
+            outcome = service.process(
+                {"asset_id": "asset-video", "description_written": None, "tags": ["old tag"]}
+            )
+
+        self.assertEqual(outcome.description_written, gateway.summary)
+        self.assertEqual(outcome.transcript, "Look at that!")
+        self.assertEqual(outcome.tags, ["park"])
+        self.assertEqual(outcome.metadata["frame_count"], 4)
+        self.assertEqual(outcome.metadata["summary_model"], config.settings.summary_model)
+        # Old AI tags are detached from this asset before the new set is attached.
+        self.assertEqual(immich.detached, [("tag-old", ["asset-video"])])
+        self.assertEqual(immich.attached, [("asset-video", ["tag-park"])])
+        # The temporary original, audio and frames are gone after the job.
+        self.assertFalse(captured["temp"].exists())
+
+    def test_video_falls_back_when_summary_model_fails(self) -> None:
+        class FailingSummaryGateway(FakeGateway):
+            def chat_text(self, messages, *, model=None, **kwargs):
+                if model == config.settings.summary_model:
+                    raise GatewayError("summary unavailable")
+                return super().chat_text(messages, model=model, **kwargs)
+
+        asset = _asset("asset-video-2")
+        asset["type"] = "VIDEO"
+        asset["duration"] = 5_000
+        asset["originalFileName"] = "asset-video-2.MOV"
+        immich = FakeImmich(asset)
+        gateway = FailingSummaryGateway('{"description":"ignored","tags":[]}')
+        service = MetadataService(FakeStore(), immich, gateway)
+
+        def fake_frames(source, destination, *, count, **kwargs):
+            destination.mkdir(parents=True, exist_ok=True)
+            frames = []
+            for index in range(count):
+                path = destination / f"frame-{index}.jpg"
+                path.write_bytes(b"frame-jpeg")
+                frames.append((float(index), path))
+            return frames
+
+        with (
+            patch("app.service.media.extract_audio", return_value=False),
+            patch("app.service.media.extract_frames", side_effect=fake_frames),
+        ):
+            outcome = service.process({"asset_id": "asset-video-2", "description_written": None})
+
+        self.assertEqual(outcome.metadata["summary_model"], "fallback")
+        self.assertIn("A frame from asset-video-2.MOV", outcome.description_written or "")
+        self.assertEqual(immich.updated[0][0], "asset-video-2")
 
 
 if __name__ == "__main__":

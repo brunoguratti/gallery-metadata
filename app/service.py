@@ -8,11 +8,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import config, metadata, runtime, transcribe
+from . import config, media, metadata, runtime, transcribe
 from .db import Store
 from .gateway import GatewayClient, GatewayError
 from .immich import ImmichClient, ImmichError
-from .media import extract_audio
 from .tagvocab import TagVocabulary
 
 log = logging.getLogger("gallery-metadata.service")
@@ -58,29 +57,16 @@ class MetadataService:
             log.warning("visual caption failed for %s: %s", asset_id, exc)
             return None, f"{type(exc).__name__}: {exc}"
 
-    def _transcript(
+    def _transcript_from_source(
         self,
-        asset: dict[str, Any],
+        source: Path,
+        asset_id: str,
         out: Outcome,
         tmp: Path,
     ) -> str | None:
-        asset_id = str(asset["id"])
-        duration = out.duration_s
-        if config.settings.max_video_seconds and duration and duration > config.settings.max_video_seconds:
-            out.metadata["transcript_skipped"] = (
-                f"video is {duration:.0f}s, limit is {config.settings.max_video_seconds:.0f}s"
-            )
-            return None
-
-        source = tmp / "source"
         wav = tmp / "audio.wav"
         try:
-            self.immich.download_original(asset_id, source)
-        except ImmichError as exc:
-            out.metadata["transcript_error"] = f"{type(exc).__name__}: {exc}"
-            return None
-        try:
-            if not extract_audio(source, wav):
+            if not media.extract_audio(source, wav):
                 out.metadata["transcript_error"] = "no audio track"
                 return None
             result = transcribe.transcribe(wav)
@@ -89,7 +75,6 @@ class MetadataService:
             out.metadata["transcript_error"] = f"{type(exc).__name__}: {exc}"
             return None
         finally:
-            source.unlink(missing_ok=True)
             wav.unlink(missing_ok=True)
 
         out.transcript_language = result.get("language")
@@ -97,6 +82,116 @@ class MetadataService:
             out.duration_s = float(result["duration_s"])
         text = str(result.get("text") or "").strip()
         return text or None
+
+    def _video_caption(self, asset: dict[str, Any], out: Outcome, tmp: Path) -> str | None:
+        """Describe a whole video: several frames, then one consolidation pass."""
+        asset_id = str(asset["id"])
+        filename = str(asset.get("originalFileName") or asset_id)
+        duration = out.duration_s
+
+        if config.settings.max_video_seconds and duration and duration > config.settings.max_video_seconds:
+            out.metadata["video_skipped"] = (
+                f"video is {duration:.0f}s, limit is {config.settings.max_video_seconds:.0f}s"
+            )
+            caption, error = self._visual_caption(asset)
+            if error:
+                out.metadata["caption_error"] = error
+            return caption
+
+        source = tmp / "source"
+        try:
+            self.immich.download_original(asset_id, source)
+        except ImmichError as exc:
+            out.metadata["frames_error"] = f"{type(exc).__name__}: {exc}"
+            caption, error = self._visual_caption(asset)
+            if error:
+                out.metadata["caption_error"] = error
+            return caption
+
+        if not duration:
+            duration = media.probe_duration(source)
+            if duration:
+                out.duration_s = round(duration, 2)
+        if config.settings.max_video_seconds and duration and duration > config.settings.max_video_seconds:
+            out.metadata["video_skipped"] = (
+                f"video is {duration:.0f}s, limit is {config.settings.max_video_seconds:.0f}s"
+            )
+            out.metadata["transcript_skipped"] = out.metadata["video_skipped"]
+            caption, error = self._visual_caption(asset)
+            if error:
+                out.metadata["caption_error"] = error
+            return caption
+
+        transcript = self._transcript_from_source(source, asset_id, out, tmp)
+        out.transcript = transcript
+
+        frame_captions: list[tuple[float, str]] = []
+        if config.settings.video_summary and duration:
+            count = media.frame_count_for(duration, config.settings.video_frames)
+            frames = media.extract_frames(
+                source,
+                tmp / "frames",
+                duration_s=duration,
+                count=count,
+                max_width=config.settings.video_frame_max_width,
+            )
+            out.metadata["frame_count"] = len(frames)
+            out.metadata["frame_timestamps"] = [stamp for stamp, _ in frames]
+            for stamp, path in frames:
+                try:
+                    caption = self.gateway.describe_image(
+                        path.read_bytes(),
+                        note=f"{filename}, {stamp:.0f}s",
+                    )
+                except (GatewayError, OSError) as exc:
+                    log.warning("frame caption failed for %s at %.1fs: %s", asset_id, stamp, exc)
+                    continue
+                if caption.strip():
+                    frame_captions.append((stamp, caption.strip()))
+            out.metadata["frame_caption_count"] = len(frame_captions)
+
+        summary: str | None = None
+        if frame_captions or transcript:
+            try:
+                messages = metadata.build_video_summary_messages(
+                    asset,
+                    frame_captions=frame_captions,
+                    transcript=transcript,
+                    language=runtime.get_str("ai_language", config.settings.ai_language),
+                    max_chars=config.settings.description_max_chars,
+                    max_transcript_chars=config.settings.max_transcript_chars,
+                )
+                summary = self.gateway.chat_text(
+                    messages,
+                    model=config.settings.summary_model,
+                    temperature=0.2,
+                    max_tokens=700,
+                ).strip()
+            except GatewayError as exc:
+                log.warning("video summary failed for %s: %s", asset_id, exc)
+                out.metadata["summary_error"] = f"{type(exc).__name__}: {exc}"
+
+        if summary:
+            cleaned = metadata.clean_summary(summary, config.settings.description_max_chars)
+            if cleaned:
+                out.metadata["summary_model"] = config.settings.summary_model
+                return cleaned
+            log.warning("video summary for %s looked like analysis; using fallback", asset_id)
+            out.metadata["summary_error"] = "summary model returned analysis, not a description"
+
+        fallback = metadata.video_fallback_description(
+            [caption for _, caption in frame_captions],
+            transcript,
+            config.settings.description_max_chars,
+        )
+        if fallback:
+            out.metadata["summary_model"] = "fallback"
+            return fallback
+
+        caption, error = self._visual_caption(asset)
+        if error:
+            out.metadata["caption_error"] = error
+        return caption
 
     def process(self, row: dict[str, Any]) -> Outcome:
         if not self.immich.configured:
@@ -107,6 +202,15 @@ class MetadataService:
         asset_id = str(row["asset_id"])
         asset = self.immich.get_asset(asset_id)
         out = Outcome(source_updated_at=asset.get("updatedAt"))
+
+        # Hidden assets are Immich internals (Live Photo motion clips, uploads the
+        # operator hid). Immich never generates thumbnails for them, so the visual
+        # caption cannot work; only a transcript would be left, which is not
+        # enough to describe the asset. Skip them instead of retrying forever.
+        if asset.get("visibility") == "hidden":
+            out.status = "skipped"
+            out.skip_reason = "asset is hidden"
+            return out
 
         if asset.get("isTrashed") or asset.get("isOffline"):
             out.status = "skipped"
@@ -122,24 +226,28 @@ class MetadataService:
         if isinstance(duration_ms, (int, float)) and duration_ms > 0:
             out.duration_s = round(float(duration_ms) / 1000.0, 2)
 
-        caption, caption_error = self._visual_caption(asset)
-        out.visual_caption = caption
-        if caption_error:
-            out.metadata["caption_error"] = caption_error
-
         transcript: str | None = None
         if asset_type == "VIDEO":
+            # One download for the whole job: frames and audio come from the same
+            # temporary original, which the context manager removes on exit.
             with tempfile.TemporaryDirectory(prefix="gallery-metadata-") as temp:
-                transcript = self._transcript(asset, out, Path(temp))
-            out.transcript = transcript
+                caption = self._video_caption(asset, out, Path(temp))
+                transcript = out.transcript
+        else:
+            caption, caption_error = self._visual_caption(asset)
+            if caption_error:
+                out.metadata["caption_error"] = caption_error
+
+        if not caption and transcript:
+            caption = metadata.clamp_text(transcript, config.settings.description_max_chars)
+        out.visual_caption = caption
 
         if not caption and not transcript:
             raise ServiceError("no visual caption or transcript was produced")
 
-        # Use the rich caption as the primary description, LLM only for tags
-        # Clean up the caption for use as description
+        # The description is the single consolidated text. The tag model only
+        # sees it as context; it does not write the description.
         description = metadata.clamp_text(caption, config.settings.description_max_chars)
-        out.visual_caption = caption
 
         # LLM only for tags (and transcript integration for videos)
         raw_text = ""
@@ -167,9 +275,12 @@ class MetadataService:
         out.generated_description = description
         out.tags = tags
 
-        if runtime.get_bool("auto_tags", config.settings.auto_tags) and tags:
-            out.tags = self.tags.apply(asset_id, tags)
+        if runtime.get_bool("auto_tags", config.settings.auto_tags):
+            previous_tags = [str(tag) for tag in (row.get("tags") or [])] if tags else []
+            out.tags = self.tags.apply(asset_id, tags, previous_tags=previous_tags)
             out.metadata["tags_applied"] = out.tags
+            if previous_tags:
+                out.metadata["tags_replaced"] = previous_tags
         elif tags:
             out.metadata["tags_generated"] = tags
             out.metadata["tags_skipped"] = "GALLERY_AUTO_TAGS is off"
@@ -190,6 +301,7 @@ class MetadataService:
 
         out.metadata["models"] = {
             "vision": config.settings.vision_model if caption else None,
+            "summary": out.metadata.get("summary_model"),
             "tags": config.settings.tag_model,
             # A silent clip still runs Whisper and reports a language; record it.
             "whisper": config.settings.whisper_model if (transcript or out.transcript_language) else None,

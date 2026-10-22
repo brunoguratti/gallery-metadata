@@ -173,8 +173,30 @@ class TagVocabulary:
             mapping.setdefault(name, name)
         return mapping
 
-    def apply(self, asset_id: str, raw_tags: list[str]) -> list[str]:
+    def _detach(self, asset_id: str, previous_tags: list[str]) -> None:
+        """Detach the tags this worker applied last time, leaving the definitions."""
+        if not previous_tags:
+            return
+        flat = self._load_tags()
+        for name in previous_tags:
+            tag = flat.get(normalize(name))
+            if not tag:
+                continue
+            try:
+                self.immich.untag_assets(str(tag["id"]), [asset_id])
+            except ImmichError as exc:
+                log.warning("could not detach tag %s from %s: %s", name, asset_id, exc)
+
+    def apply(
+        self,
+        asset_id: str,
+        raw_tags: list[str],
+        *,
+        previous_tags: list[str] | None = None,
+    ) -> list[str]:
         cleaned = metadata.sanitize_tags(raw_tags, limit=runtime.get_int("max_tags", config.settings.max_tags))
+        if previous_tags:
+            self._detach(asset_id, previous_tags)
         if not cleaned:
             return []
         # One fresh vocabulary view per asset.
