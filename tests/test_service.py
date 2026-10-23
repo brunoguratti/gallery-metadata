@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import unittest
 from unittest.mock import patch
 
@@ -92,12 +93,27 @@ class FakeImmich:
 class FakeGateway:
     configured = True
 
-    def __init__(self, chat: str, *, summary: str = "A summary of the video.") -> None:
+    def __init__(
+        self,
+        chat: str,
+        *,
+        summary: str = "A summary of the video.",
+        ledger: str = "",
+        summary_json: str | list[str] = "",
+        verify: str = '{"unsupported": []}',
+    ) -> None:
         self.chat = chat
         self.summary = summary
+        self.ledger = ledger
+        self.verify = verify
+        if isinstance(summary_json, str):
+            self.summary_texts = [summary_json] if summary_json else []
+        else:
+            self.summary_texts = list(summary_json)
         self.embedded: list[str] = []
         self.vision_notes: list[str] = []
         self.chat_models: list[str | None] = []
+        self.json_models: list[str | None] = []
 
     def describe_image(self, image: bytes, *, note: str = "", model: str | None = None) -> str:
         self.vision_notes.append(note)
@@ -111,9 +127,20 @@ class FakeGateway:
 
     def chat_text(self, messages, *, model: str | None = None, **kwargs) -> str:
         self.chat_models.append(model)
-        if model == "command-a-plus-05-2026":
+        if model == config.settings.summary_model:
             return self.summary
         return self.chat
+
+    def chat_json(self, messages, *, model: str | None = None, **kwargs) -> str:
+        self.json_models.append(model)
+        system = messages[0]["content"]
+        if "continuity ledger" in system:
+            return self.ledger
+        if "You check one video description" in system:
+            return self.verify
+        if self.summary_texts:
+            return self.summary_texts.pop(0) if len(self.summary_texts) > 1 else self.summary_texts[0]
+        return self.summary
 
 
 def _asset(asset_id: str, description: str = "") -> dict:
@@ -277,5 +304,175 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(immich.updated[0][0], "asset-video-2")
 
 
+class VideoContinuityTests(unittest.TestCase):
+    """The ledger and verifier keep noisy frame captions from becoming a story."""
+
+    def _asset(self, asset_id: str, duration_ms: int = 12_000) -> dict:
+        asset = _asset(asset_id)
+        asset["type"] = "VIDEO"
+        asset["duration"] = duration_ms
+        asset["originalFileName"] = f"{asset_id}.MOV"
+        return asset
+
+    def _run(self, service, asset_id: str):
+        def fake_frames(source, destination, *, count, **kwargs):
+            destination.mkdir(parents=True, exist_ok=True)
+            frames = []
+            for index in range(count):
+                path = destination / f"frame-{index}.jpg"
+                path.write_bytes(b"frame-jpeg")
+                frames.append((float(index * 3), path))
+            return frames
+
+        with (
+            patch("app.service.media.extract_audio", return_value=False),
+            patch("app.service.media.extract_frames", side_effect=fake_frames),
+        ):
+            return service.process({"asset_id": asset_id, "description_written": None})
+
+    @staticmethod
+    def _ledger(appearance: list[dict], changes: list[dict] | None = None) -> str:
+        return json.dumps(
+            {
+                "setting": {"text": "a kitchen", "frames": [0, 1, 2, 3]},
+                "people": [
+                    {"subject": "woman", "frames": [0, 1, 2, 3], "appearance": appearance}
+                ],
+                "stated_changes": changes or [],
+            }
+        )
+
+    def test_conflicting_frames_get_the_invented_change_stripped(self) -> None:
+        ledger = self._ledger(
+            [
+                {"attribute": "shirt", "value": "red shirt", "frames": [0, 1]},
+                {"attribute": "shirt", "value": "pink shirt", "frames": [2, 3]},
+                {"attribute": "eyewear", "value": "glasses", "frames": [0, 1, 2, 3]},
+            ]
+        )
+        gateway = FakeGateway(
+            '{"description":"ignored","tags":[]}',
+            ledger=ledger,
+            summary_json=json.dumps(
+                {
+                    "description": "A woman in a red shirt changes into a pink shirt. She wears glasses.",
+                    "changes": [],
+                }
+            ),
+            verify=json.dumps(
+                {"unsupported": ["A woman in a red shirt changes into a pink shirt."]}
+            ),
+        )
+        service = MetadataService(FakeStore(), FakeImmich(self._asset("vid-conflict")), gateway)
+
+        outcome = self._run(service, "vid-conflict")
+
+        self.assertEqual(outcome.description_written, "She wears glasses.")
+        self.assertEqual(outcome.metadata["summary_repair"], "stripped")
+        self.assertFalse(outcome.metadata["summary_verified"])
+        self.assertTrue(outcome.metadata["ledger"]["conflicts"])
+        # ledger + writer + verifier
+        self.assertEqual(len(gateway.json_models), 3)
+
+    def test_consistent_frames_stay_at_two_calls(self) -> None:
+        ledger = self._ledger(
+            [{"attribute": "shirt", "value": "red shirt", "frames": [0, 1, 2, 3]}]
+        )
+        gateway = FakeGateway(
+            '{"description":"ignored","tags":[]}',
+            ledger=ledger,
+            summary_json=json.dumps(
+                {"description": "A woman in a red shirt cooks in a kitchen.", "changes": []}
+            ),
+        )
+        service = MetadataService(FakeStore(), FakeImmich(self._asset("vid-clean")), gateway)
+
+        outcome = self._run(service, "vid-clean")
+
+        self.assertEqual(outcome.description_written, "A woman in a red shirt cooks in a kitchen.")
+        self.assertEqual(outcome.metadata["summary_repair"], "none")
+        self.assertNotIn("summary_verified", outcome.metadata)
+        self.assertEqual(len(gateway.json_models), 2)
+
+    def test_unbacked_citation_is_rewritten_once(self) -> None:
+        class CaptionGateway(FakeGateway):
+            def describe_image(self, image, *, note="", model=None):
+                captions = [
+                    "A woman in a red shirt stands by the sink.",
+                    "A woman in a red shirt holds a tray.",
+                    "She has changed into a pink shirt at the stove.",
+                    "A woman in a pink shirt stirs a pot.",
+                ]
+                stamp = note.rsplit(" ", 1)[-1].rstrip("s")
+                return captions[int(stamp) // 3]
+
+        ledger = self._ledger(
+            [
+                {"attribute": "shirt", "value": "red shirt", "frames": [0, 1]},
+                {"attribute": "shirt", "value": "pink shirt", "frames": [2, 3]},
+            ],
+            changes=[
+                {
+                    "frame": 2,
+                    "what": "shirt",
+                    "to": "pink shirt",
+                    "evidence": "has changed into a pink shirt",
+                }
+            ],
+        )
+        gateway = CaptionGateway(
+            '{"description":"ignored","tags":[]}',
+            ledger=ledger,
+            summary_json=[
+                json.dumps(
+                    {
+                        "description": "A woman changes into a pink shirt at the stove.",
+                        "changes": [{"frame": 0, "text": "shirt becomes pink"}],
+                    }
+                ),
+                json.dumps(
+                    {
+                        "description": "A woman changes into a pink shirt at the stove.",
+                        "changes": [{"frame": 2, "text": "shirt becomes pink"}],
+                    }
+                ),
+            ],
+        )
+        service = MetadataService(FakeStore(), FakeImmich(self._asset("vid-change")), gateway)
+
+        outcome = self._run(service, "vid-change")
+
+        self.assertEqual(outcome.metadata["summary_repair"], "retried")
+        self.assertEqual(outcome.metadata["summary_changes"], 1)
+        self.assertTrue(outcome.metadata["summary_verified"])
+        self.assertEqual(
+            outcome.description_written, "A woman changes into a pink shirt at the stove."
+        )
+        # ledger + writer + repair + verifier (rejected citations trigger it)
+        self.assertEqual(len(gateway.json_models), 4)
+
+    def test_ledger_failure_degrades_to_the_old_summary(self) -> None:
+        class FailingLedgerGateway(FakeGateway):
+            def chat_json(self, messages, *, model=None, **kwargs):
+                if "continuity ledger" in messages[0]["content"]:
+                    raise GatewayError("ledger unavailable")
+                return super().chat_json(messages, model=model, **kwargs)
+
+        gateway = FailingLedgerGateway(
+            '{"description":"ignored","tags":[]}',
+            summary="A child runs through a park while the family watches.",
+        )
+        service = MetadataService(FakeStore(), FakeImmich(self._asset("vid-fallback")), gateway)
+
+        outcome = self._run(service, "vid-fallback")
+
+        self.assertEqual(
+            outcome.description_written, "A child runs through a park while the family watches."
+        )
+        self.assertIn("ledger_error", outcome.metadata)
+        self.assertEqual(outcome.metadata["summary_model"], config.settings.summary_model)
+
+
 if __name__ == "__main__":
     unittest.main()
+

@@ -103,6 +103,37 @@ class MetadataTests(unittest.TestCase):
         self.assertIn("Watch me!", messages[1]["content"])
         self.assertIn("Ana", messages[1]["content"])
 
+    def test_video_summary_prompt_uses_the_continuity_sheet(self) -> None:
+        messages = metadata.build_video_summary_messages(
+            {"originalFileName": "IMG_0003.MOV", "duration": "12000"},
+            frame_captions=[(2.0, "A woman in a red shirt."), (9.0, "A woman in a pink shirt.")],
+            transcript=None,
+            language="en",
+            max_chars=1000,
+            max_transcript_chars=1000,
+            ledger_block="- Frames disagree about the woman's shirt: red / pink.",
+        )
+        system = messages[0]["content"]
+        user = messages[1]["content"]
+        # The sheet wins over anything inferred from the captions.
+        self.assertIn("continuity sheet is authoritative", system)
+        self.assertIn('"changes"', system)
+        self.assertIn("verified change", system)
+        self.assertIn("Continuity sheet (authoritative):", user)
+        self.assertIn("Frames disagree about the woman's shirt", user)
+        self.assertIn('Return the JSON object now: {"description"', user)
+        # Without a sheet the original plain-text contract is untouched.
+        plain = metadata.build_video_summary_messages(
+            {},
+            frame_captions=[(1.0, "A woman cooks.")],
+            transcript=None,
+            language="en",
+            max_chars=1000,
+            max_transcript_chars=1000,
+        )
+        self.assertIn("Write the description now", plain[1]["content"])
+        self.assertNotIn("Continuity sheet", plain[1]["content"])
+
     def test_video_fallback_description_is_deterministic(self) -> None:
         text = metadata.video_fallback_description(
             ["A girl runs.", "A girl runs.", "She reaches a swing."],

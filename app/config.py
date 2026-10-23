@@ -86,6 +86,16 @@ class Settings:
     video_frames: int = max(1, min(8, _int("GALLERY_VIDEO_FRAMES", 6)))
     video_frame_max_width: int = max(256, min(2048, _int("GALLERY_VIDEO_FRAME_MAX_WIDTH", 768)))
     video_summary: bool = _bool("GALLERY_VIDEO_SUMMARY", True)
+    # Continuity ledger: reconcile noisy frame captions before writing the
+    # summary, so a red shirt in one frame and a "pink shirt" in another does
+    # not become a wardrobe change. The verifier is a local second check that
+    # only runs when the ledger found a disagreement.
+    summary_ledger: bool = _bool("GALLERY_SUMMARY_LEDGER", True)
+    summary_verify: bool = _bool("GALLERY_SUMMARY_VERIFY", True)
+    ledger_model: str = _env("GALLERY_LEDGER_MODEL")
+    ledger_value_similarity: float = min(
+        0.999, max(0.5, _float("GALLERY_LEDGER_VALUE_SIMILARITY", 0.95))
+    )
     max_transcript_chars: int = max(1000, _int("GALLERY_MAX_TRANSCRIPT_CHARS", 8000))
     ffmpeg_timeout_seconds: int = max(60, _int("GALLERY_FFMPEG_TIMEOUT_SECONDS", 3600))
     immich_timeout_seconds: float = max(5.0, _float("GALLERY_IMMICH_TIMEOUT_SECONDS", 60))

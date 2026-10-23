@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import config, media, metadata, runtime, transcribe
+from . import config, consistency, media, metadata, runtime, transcribe
 from .db import Store
 from .gateway import GatewayClient, GatewayError
 from .geocode import Geocoder, PlaceTags, asset_gps
@@ -163,6 +163,11 @@ class MetadataService:
             out.metadata["frame_caption_count"] = len(frame_captions)
 
         summary: str | None = None
+        ledger_block: str | None = None
+        ledger: consistency.MergedLedger | None = None
+        if runtime.get_bool("summary_ledger", config.settings.summary_ledger) and len(frame_captions) >= 2:
+            ledger_block, ledger = self._continuity(asset, frame_captions, out)
+
         if frame_captions or transcript:
             try:
                 messages = metadata.build_video_summary_messages(
@@ -172,19 +177,9 @@ class MetadataService:
                     language=runtime.get_str("ai_language", config.settings.ai_language),
                     max_chars=config.settings.description_max_chars,
                     max_transcript_chars=config.settings.max_transcript_chars,
+                    ledger_block=ledger_block,
                 )
-                # Command A reasons before answering, and Cohere's compat endpoint
-                # only strips that trace from the content when the completion
-                # finishes. A low cap truncates it and the raw reasoning becomes
-                # the content, which clean_summary then rejects. The trace length
-                # varies run to run, so leave a generous ceiling: max_tokens is a
-                # cap, not a target, and only actual tokens are billed.
-                summary = self.gateway.chat_text(
-                    messages,
-                    model=config.settings.summary_model,
-                    temperature=0.0,
-                    max_tokens=4096,
-                ).strip()
+                summary = self._write_summary(messages, ledger, out)
             except GatewayError as exc:
                 log.warning("video summary failed for %s: %s", asset_id, exc)
                 out.metadata["summary_error"] = f"{type(exc).__name__}: {exc}"
@@ -210,6 +205,141 @@ class MetadataService:
         if error:
             out.metadata["caption_error"] = error
         return caption
+
+    def _continuity(
+        self,
+        asset: dict[str, Any],
+        frame_captions: list[tuple[float, str]],
+        out: Outcome,
+    ) -> tuple[str | None, consistency.MergedLedger | None]:
+        """Reconcile noisy frame captions into an authoritative continuity sheet.
+
+        Best-effort: a ledger failure leaves the block empty and the summary
+        falls back to the original single-pass prompt.
+        """
+        asset_id = str(asset["id"])
+        model = config.settings.ledger_model or config.settings.summary_model
+        try:
+            raw = self.gateway.chat_json(
+                consistency.build_ledger_messages(asset, frame_captions=frame_captions),
+                model=model,
+                temperature=0.0,
+                max_tokens=2400,
+            )
+            ledger = consistency.parse_ledger(raw, frame_captions)
+        except GatewayError as exc:
+            log.warning("continuity ledger failed for %s: %s", asset_id, exc)
+            out.metadata["ledger_error"] = f"{type(exc).__name__}: {exc}"
+            return None, None
+
+        if ledger.empty:
+            out.metadata["ledger"] = "empty"
+            return None, None
+
+        # Near-identical wording ("red top" / "red shirt") collapses; distinct
+        # values do not at the default threshold, so a real disagreement stays.
+        vectors: dict[str, list[float]] | None = None
+        values = sorted({fact.value for fact in ledger.appearances})
+        if values:
+            try:
+                vectors = dict(zip(values, self.gateway.embed_texts(values), strict=False))
+            except GatewayError as exc:
+                log.warning("ledger embeddings failed for %s: %s", asset_id, exc)
+
+        merged = consistency.merge_ledger(
+            ledger,
+            vectors=vectors,
+            similarity=config.settings.ledger_value_similarity,
+        )
+        block = merged.block()
+        out.metadata["ledger"] = {
+            "setting": merged.setting,
+            "attributes": len(merged.constants),
+            "conflicts": [f"{item.subject}/{item.attribute}" for item in merged.conflicts],
+            "disagreements": [f"{item.subject}/{item.attribute}" for item in merged.disagreements],
+            "verified_changes": [change.frame for change in merged.changes],
+            "rejected_changes": len(ledger.rejected_changes),
+        }
+        if not block:
+            return None, None
+        return block, merged
+
+    def _write_summary(
+        self,
+        messages: list[dict[str, str]],
+        ledger: consistency.MergedLedger | None,
+        out: Outcome,
+    ) -> str:
+        """One writing call, plus at most one citation repair.
+
+        Command A reasons before answering, and Cohere's compat endpoint only
+        strips that trace from the content when the completion finishes. A low
+        cap truncates it and the raw reasoning becomes the content, which
+        clean_summary then rejects. The trace length varies run to run, so leave
+        a generous ceiling: max_tokens is a cap, not a target.
+        """
+        model = config.settings.summary_model
+        if ledger is None:
+            return self.gateway.chat_text(
+                messages,
+                model=model,
+                temperature=0.0,
+                max_tokens=4096,
+            ).strip()
+
+        raw = self.gateway.chat_json(messages, model=model, temperature=0.0, max_tokens=4096)
+        description, citations = consistency.read_summary_output(raw)
+        accepted, rejected = consistency.validate_citations(citations, ledger)
+        out.metadata["summary_changes"] = len(accepted)
+        out.metadata["summary_repair"] = "none"
+        if not rejected:
+            return self._verify_summary(description, ledger, out)
+
+        out.metadata["summary_rejected_citations"] = rejected
+        repair = consistency.build_repair_messages(messages, raw, rejected)
+        raw = self.gateway.chat_json(repair, model=model, temperature=0.0, max_tokens=4096)
+        description, citations = consistency.read_summary_output(raw)
+        accepted, rejected = consistency.validate_citations(citations, ledger)
+        out.metadata["summary_changes"] = len(accepted)
+        out.metadata["summary_repair"] = "retried"
+        if rejected:
+            out.metadata["summary_rejected_citations"] = rejected
+        return self._verify_summary(description, ledger, out)
+
+    def _verify_summary(
+        self,
+        description: str,
+        ledger: consistency.MergedLedger,
+        out: Outcome,
+    ) -> str:
+        """Local second opinion, only where the ledger saw a disagreement.
+
+        This is the cheap check that stops an invented wardrobe change from
+        reaching Immich when the writer ignored the sheet.
+        """
+        if not runtime.get_bool("summary_verify", config.settings.summary_verify):
+            return description
+        if not ledger.disagreements and not out.metadata.get("summary_rejected_citations"):
+            return description
+        try:
+            raw = self.gateway.chat_json(
+                consistency.build_verify_messages(description, ledger),
+                model=config.settings.tag_model,
+                temperature=0.0,
+                max_tokens=500,
+            )
+        except GatewayError as exc:
+            log.warning("summary verifier failed: %s", exc)
+            out.metadata["summary_verify_error"] = f"{type(exc).__name__}: {exc}"
+            return description
+
+        unsupported = consistency.parse_verify_output(raw, description)
+        out.metadata["summary_verified"] = not unsupported
+        if not unsupported:
+            return description
+        out.metadata["summary_unsupported"] = unsupported
+        out.metadata["summary_repair"] = "stripped"
+        return consistency.strip_claims(description, unsupported)
 
     def _geocode(self, asset: dict[str, Any], row: dict[str, Any], out: Outcome) -> None:
         """Add place/street/area tags from the asset's EXIF GPS, best-effort.
@@ -270,7 +400,7 @@ class MetadataService:
             return out
 
         duration_ms = asset.get("duration")
-        if isinstance(duration_ms, (int, float)) and duration_ms > 0:
+        if isinstance(duration_ms, int | float) and duration_ms > 0:
             out.duration_s = round(float(duration_ms) / 1000.0, 2)
 
         transcript: str | None = None

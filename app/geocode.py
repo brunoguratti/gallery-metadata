@@ -53,7 +53,7 @@ def asset_gps(asset: dict[str, Any]) -> tuple[float, float] | None:
     lon = exif.get("longitude")
     if isinstance(lat, bool) or isinstance(lon, bool):
         return None
-    if not isinstance(lat, (int, float)) or not isinstance(lon, (int, float)):
+    if not isinstance(lat, int | float) or not isinstance(lon, int | float):
         return None
     if lat == 0 and lon == 0:
         return None
@@ -220,7 +220,7 @@ class Geocoder:
 
 def _pair(value: Any) -> tuple[str, str] | None:
     """Normalise a stored place tag to ``(parent, child)``."""
-    if isinstance(value, (list, tuple)) and len(value) == 2:
+    if isinstance(value, list | tuple) and len(value) == 2:
         return str(value[0]), str(value[1])
     if isinstance(value, dict):
         parent = value.get("parent")

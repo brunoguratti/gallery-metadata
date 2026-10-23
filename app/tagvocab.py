@@ -37,7 +37,7 @@ def normalize(name: str) -> str:
 def cosine(a: list[float], b: list[float]) -> float:
     if not a or not b or len(a) != len(b):
         return 0.0
-    dot = sum(x * y for x, y in zip(a, b))
+    dot = sum(x * y for x, y in zip(a, b, strict=False))
     na = math.sqrt(sum(x * x for x in a))
     nb = math.sqrt(sum(y * y for y in b))
     return dot / (na * nb) if na and nb else 0.0
@@ -98,7 +98,7 @@ class TagVocabulary:
                 except GatewayError as exc:
                     log.warning("tag vocabulary embedding failed: %s", exc)
                     break
-                for name, vector in zip(batch, embeddings):
+                for name, vector in zip(batch, embeddings, strict=False):
                     if vector:
                         vectors[name] = vector
                         self.store.vocabulary_upsert(name, vector, config.settings.embed_model)
@@ -155,7 +155,7 @@ class TagVocabulary:
                 except GatewayError as exc:
                     log.warning("tag embedding failed: %s", exc)
                     embeddings = []
-                for name, query in zip(batch, embeddings):
+                for name, query in zip(batch, embeddings, strict=False):
                     if not query:
                         mapping[name] = name
                         continue

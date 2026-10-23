@@ -10,10 +10,11 @@ import json
 import logging
 import re
 import time
+from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 import psycopg
 from psycopg.rows import dict_row
@@ -538,7 +539,7 @@ class Store:
                 return None
         if not isinstance(pairs, list):
             return None
-        return [[str(pair[0]), str(pair[1])] for pair in pairs if isinstance(pair, (list, tuple)) and len(pair) == 2]
+        return [[str(pair[0]), str(pair[1])] for pair in pairs if isinstance(pair, list | tuple) and len(pair) == 2]
 
     def geocode_cache_put(
         self, coord: str, pairs: list[list[str]], payload: dict[str, Any] | None

@@ -104,6 +104,8 @@ class SettingsRequest(BaseModel):
     max_tags: int | None = Field(default=None, ge=1, le=50)
     ai_language: str | None = Field(default=None, max_length=16)
     tag_match_threshold: float | None = Field(default=None, ge=0.5, le=0.99)
+    summary_ledger: bool | None = None
+    summary_verify: bool | None = None
 
 
 class RequeueRequest(BaseModel):
@@ -262,6 +264,9 @@ def _settings_payload() -> dict[str, Any]:
             "vision_model": config.settings.vision_model,
             "tag_model": config.settings.tag_model,
             "summary_model": config.settings.summary_model,
+            "ledger_model": config.settings.ledger_model or config.settings.summary_model,
+            "summary_ledger": runtime.get_bool("summary_ledger", config.settings.summary_ledger),
+            "summary_verify": runtime.get_bool("summary_verify", config.settings.summary_verify),
             "embed_model": config.settings.embed_model,
             "whisper_model": config.settings.whisper_model,
             "description_max_chars": config.settings.description_max_chars,

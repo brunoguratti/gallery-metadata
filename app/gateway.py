@@ -108,6 +108,7 @@ class GatewayClient:
         model: str | None = None,
         temperature: float = 0.3,
         max_tokens: int = 450,
+        json_mode: bool = False,
     ) -> str:
         model = model or config.settings.tag_model
         if not model:
@@ -118,9 +119,45 @@ class GatewayClient:
             "temperature": temperature,
             "max_tokens": max_tokens,
         }
+        if json_mode:
+            payload["response_format"] = {"type": "json_object"}
         data = self._post("/v1/chat/completions", payload)
         choice = (data.get("choices") or [{}])[0]
         return str((choice.get("message") or {}).get("content") or "").strip()
+
+    def chat_json(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        model: str | None = None,
+        temperature: float = 0.0,
+        max_tokens: int = 800,
+    ) -> str:
+        """Ask for JSON, falling back when a model rejects ``response_format``.
+
+        The gateway is OpenAI-compatible but not every catalog model supports
+        structured output, so a 400/422 retries once without the field. The
+        caller parses tolerantly either way.
+        """
+        try:
+            return self.chat_text(
+                messages,
+                model=model,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                json_mode=True,
+            )
+        except GatewayError as exc:
+            message = str(exc)
+            if "gateway 400" not in message and "gateway 422" not in message:
+                raise
+            log.warning("model rejected json mode, retrying as text: %s", message[:160])
+            return self.chat_text(
+                messages,
+                model=model,
+                temperature=temperature,
+                max_tokens=max_tokens,
+            )
 
     def health(self) -> dict[str, Any]:
         try:

@@ -20,6 +20,8 @@ OVERRIDABLE: dict[str, str] = {
     "max_tags": "int",
     "ai_language": "str",
     "tag_match_threshold": "float",
+    "summary_ledger": "bool",
+    "summary_verify": "bool",
 }
 
 _overrides: dict[str, str] = {}
