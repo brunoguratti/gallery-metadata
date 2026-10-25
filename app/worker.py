@@ -32,6 +32,8 @@ class WorkerState:
     running: bool = False
     paused: bool = False
     current_asset: str | None = None
+    batch_done: int = 0
+    batch_total: int | None = None
     last_sync_at: float | None = None
     last_sync_new: int = 0
     last_sync_seen: int = 0
@@ -273,6 +275,8 @@ class Worker:
     def drain(self, limit: int | None = None) -> int:
         limit = max(1, min(500, limit or config.settings.batch_size))
         run_id = self.store.start_run("drain", {"limit": limit})
+        self.state.batch_total = limit
+        self.state.batch_done = 0
         processed = 0
         failed = 0
         claimed = 0
@@ -324,8 +328,11 @@ class Worker:
                     log.error("asset %s failed (%s): %s", row["asset_id"], status, exc)
                 finally:
                     self.state.current_asset = None
+                    self.state.batch_done = processed + failed
         finally:
             self.state.last_drain_at = time.time()
+            self.state.batch_total = None
+            self.state.batch_done = 0
             self.store.finish_run(
                 run_id,
                 processed=processed,
