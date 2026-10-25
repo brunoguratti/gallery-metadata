@@ -59,6 +59,13 @@ Immich API ──(preview/original, scoped key)──▶ gallery-metadata
   `TemporaryDirectory`; the original, WAV and sampled frames are removed in
   `finally`, including on errors.
 - **One asset at a time.** Immich ML, Whisper and the VLM share a 16 GB host.
+- **Trash and Live Photo internals are never described.** Discovery walks only
+  non-trashed assets. A row that disappears from Immich after discovery is
+  marked `trashed` locally at the next sync (a direct drain records `trashed`
+  before any AI call), and a restored asset goes back to `pending`. An iPhone
+  Live Photo is a still image plus a motion clip; the clip is recorded from the
+  still's `livePhotoVideoId` and skipped, because Immich shows the still.
+  Hidden and offline assets are skipped rather than trashed.
 
 ## Home-platform wiring
 
@@ -127,7 +134,7 @@ The service is **not** published by Caddy. It is reachable only inside
 | `POST` | `/api/visual-search` | Thresholded visual search over Immich's CLIP vectors |
 | `GET` | `/api/visual-search/thumbnail/{id}` | Preview thumbnail for a visual-search result |
 | `POST` | `/api/pause` / `/api/resume` | Pause between assets; an in-flight asset finishes |
-| `GET` | `/api/assets?status=failed` | Inspect queue rows |
+| `GET` | `/api/assets?status=failed` | Inspect queue rows (`trashed` included as a status) |
 | `GET` | `/api/assets/{id}` | Inspect one row, including the full transcript |
 | `POST` | `/api/assets/{id}/process` | Requeue one asset (force) |
 

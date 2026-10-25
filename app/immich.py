@@ -83,16 +83,16 @@ class ImmichClient:
     def get_asset(self, asset_id: str) -> dict[str, Any]:
         return self._request("GET", f"/api/assets/{asset_id}").json()
 
-    def iter_assets(self, *, page_size: int = 500) -> Iterator[dict[str, Any]]:
-        """Walk every visible, non-trashed asset using the deprecated page shape.
+    def iter_inventory(self, *, page_size: int = 500) -> Iterator[dict[str, Any]]:
+        """Walk every asset Immich returns, including hidden and offline ones.
 
         The page shape is stable in v3.3 and much easier to reason about than the
         cursor shape. It is used only for inventory; no asset fields are cached.
+        Trashed assets are excluded by Immich itself (``withDeleted: false``).
 
-        Hidden assets are skipped. Immich marks Live Photo motion clips and other
-        internal assets as hidden, and deliberately never generates thumbnails or
-        smart-search data for them, so they can only produce empty or nonsensical
-        descriptions and tags.
+        The worker classifies each item itself: an asset absent from this walk
+        was trashed or deleted, while a hidden or offline item is still present
+        but not eligible for metadata.
         """
         page = 1
         while True:
@@ -106,10 +106,7 @@ class ImmichClient:
             data = self._request("POST", "/api/search/metadata", json=payload).json()
             assets = data.get("assets") or {}
             items = assets.get("items") or []
-            for item in items:
-                if item.get("visibility") == "hidden":
-                    continue
-                yield item
+            yield from items
             next_page = assets.get("nextPage")
             if not next_page:
                 return
@@ -117,6 +114,23 @@ class ImmichClient:
                 page = int(next_page)
             except (TypeError, ValueError):
                 return
+
+    def iter_assets(self, *, page_size: int = 500) -> Iterator[dict[str, Any]]:
+        """Walk only assets the metadata pipeline can describe.
+
+        Hidden assets are Immich internals (Live Photo motion clips, uploads the
+        operator hid) and deliberately have no thumbnails or smart-search data.
+        An offline asset has no readable original, and a trashed asset is not
+        shown in the timeline; neither needs metadata.
+        """
+        for item in self.iter_inventory(page_size=page_size):
+            if (
+                item.get("visibility") == "hidden"
+                or item.get("isOffline")
+                or item.get("isTrashed")
+            ):
+                continue
+            yield item
 
     def thumbnail(self, asset_id: str) -> bytes:
         response = self._request(

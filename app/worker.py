@@ -14,7 +14,13 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from . import config, runtime
-from .db import Store
+from .db import (
+    SKIP_HIDDEN_REASON,
+    SKIP_LIVE_PHOTO_REASON,
+    SKIP_OFFLINE_REASON,
+    SKIP_TRASHED_REASON,
+    Store,
+)
 from .immich import ImmichClient
 from .service import MetadataService
 
@@ -152,32 +158,117 @@ class Worker:
         batch: list[dict[str, Any]] = []
         seen = 0
         inserted = 0
+        seen_ids: set[str] = set()
+        hidden_ids: set[str] = set()
+        offline_ids: set[str] = set()
+        live_photo_video_ids: set[str] = set()
         try:
-            for asset in self.immich.iter_assets(page_size=500):
+            for asset in self.immich.iter_inventory(page_size=500):
+                asset_id = asset.get("id")
+                if not asset_id:
+                    continue
+                asset_id = str(asset_id)
+                motion_id = asset.get("livePhotoVideoId") or None
+                if motion_id:
+                    live_photo_video_ids.add(str(motion_id))
+
+                # Immich excludes trashed assets from the walk. Keep the guard
+                # so an unexpected one is never queued again.
+                if asset.get("isTrashed"):
+                    continue
+                # Hidden and offline assets are still present in Immich, but
+                # cannot be described (no thumbnail, no readable original).
+                if asset.get("visibility") == "hidden":
+                    hidden_ids.add(asset_id)
+                    continue
+                if asset.get("isOffline"):
+                    offline_ids.add(asset_id)
+                    continue
+
                 seen += 1
+                seen_ids.add(asset_id)
                 batch.append(
                     {
-                        "id": asset.get("id"),
+                        "id": asset_id,
                         "type": asset.get("type"),
                         "originalFileName": asset.get("originalFileName"),
+                        "livePhotoVideoId": motion_id,
                         "updatedAt": asset.get("updatedAt"),
                     }
                 )
                 if len(batch) >= 200:
-                    inserted += self.store.upsert_discovered([item for item in batch if item.get("id")])
+                    inserted += self.store.upsert_discovered(batch)
                     batch.clear()
             if batch:
-                inserted += self.store.upsert_discovered([item for item in batch if item.get("id")])
+                inserted += self.store.upsert_discovered(batch)
         except Exception as exc:
             self.store.finish_run(run_id, discovered=seen, detail={"error": f"{type(exc).__name__}: {exc}"})
             raise
-        self.store.finish_run(run_id, discovered=seen, detail={"new_assets": inserted})
+
+        # A row trashed or skipped only because the asset was hidden, offline or
+        # a linked Live Photo clip goes back in the queue when it is eligible
+        # again. A clip still linked to its still stays out.
+        restored = 0
+        if seen_ids:
+            restored = self.store.restore_seen_assets(seen_ids - live_photo_video_ids)
+
+        # The walk is complete for every non-trashed asset. A row that is absent
+        # was moved to Immich's trash (or deleted): mirror that locally. Hidden
+        # and offline assets are still present, and a linked motion clip is
+        # present even when Immich hides it, so neither is trashed. An empty walk
+        # is left alone: a malformed first page must not wipe the queue.
+        present_ids = seen_ids | hidden_ids | offline_ids | live_photo_video_ids
+        trashed = 0
+        if present_ids:
+            trashed = self.store.trash_missing_assets(
+                present_ids,
+                reason=SKIP_TRASHED_REASON,
+            )
+        skipped_hidden = self.store.skip_inactive_assets(
+            hidden_ids,
+            reason=SKIP_HIDDEN_REASON,
+        )
+        skipped_offline = self.store.skip_inactive_assets(
+            offline_ids,
+            reason=SKIP_OFFLINE_REASON,
+        )
+        skipped_motion = self.store.skip_live_photo_motions(
+            live_photo_video_ids,
+            reason=SKIP_LIVE_PHOTO_REASON,
+        )
+        detail = {
+            "new_assets": inserted,
+            "restored": restored,
+            "trashed": trashed,
+            "skipped_hidden": skipped_hidden,
+            "skipped_offline": skipped_offline,
+            "skipped_live_photo": skipped_motion,
+        }
+        self.store.finish_run(run_id, discovered=seen, detail=detail)
         self.state.last_sync_at = time.time()
         self.state.last_sync_new = inserted
         self.state.last_sync_seen = seen
         self.state.last_sync_error = None
-        log.info("sync complete: %s seen, %s new", seen, inserted)
-        return {"seen": seen, "new": inserted}
+        log.info(
+            "sync complete: %s seen, %s new, %s restored, %s trashed, "
+            "%s hidden skipped, %s offline skipped, %s live-photo clips skipped",
+            seen,
+            inserted,
+            restored,
+            trashed,
+            skipped_hidden,
+            skipped_offline,
+            skipped_motion,
+        )
+        return {
+            "seen": seen,
+            "new": inserted,
+            "restored": restored,
+            "trashed": trashed,
+            "skipped_hidden": skipped_hidden,
+            "skipped_offline": skipped_offline,
+            "skipped_live_photo": skipped_motion,
+        }
 
     def drain(self, limit: int | None = None) -> int:
         limit = max(1, min(500, limit or config.settings.batch_size))
@@ -194,7 +285,12 @@ class Worker:
                 self.state.current_asset = str(row["asset_id"])
                 try:
                     outcome = self.service.process(row)
-                    if outcome.status == "skipped":
+                    if outcome.status == "trashed":
+                        self.store.mark_trashed(
+                            str(row["asset_id"]),
+                            outcome.skip_reason or "asset is in the Immich trash",
+                        )
+                    elif outcome.status == "skipped":
                         self.store.mark_skipped(
                             str(row["asset_id"]),
                             outcome.skip_reason or "skipped",

@@ -14,6 +14,10 @@ class FakeStore:
         self.aliases: dict[str, str] = {}
         self.vectors: dict[str, list[float]] = {}
         self.uses: dict[str, int] = {}
+        self.motion_ids: set[str] = set()
+
+    def is_live_photo_motion(self, asset_id: str) -> bool:
+        return asset_id in self.motion_ids
 
     def alias_map(self) -> dict[str, str]:
         return dict(self.aliases)
@@ -59,8 +63,10 @@ class FakeImmich:
         self.attached: list[tuple[str, list[str]]] = []
         self.detached: list[tuple[str, list[str]]] = []
         self.updated: list[tuple[str, str]] = []
+        self.fetched: list[str] = []
 
     def get_asset(self, asset_id: str) -> dict:
+        self.fetched.append(asset_id)
         return self.asset
 
     def thumbnail(self, asset_id: str) -> bytes:
@@ -202,6 +208,57 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(outcome.skip_reason, "asset is hidden")
         self.assertEqual(immich.updated, [])
         self.assertEqual(immich.attached, [])
+
+    def test_trashed_assets_are_skipped_before_any_ai_work(self) -> None:
+        store = FakeStore()
+        asset = _asset("asset-trashed")
+        asset["isTrashed"] = True
+        immich = FakeImmich(asset)
+        gateway = FakeGateway('{"description":"x","tags":[]}')
+        service = MetadataService(store, immich, gateway)
+
+        outcome = service.process({"asset_id": "asset-trashed", "description_written": None})
+
+        self.assertEqual(outcome.status, "trashed")
+        self.assertEqual(outcome.skip_reason, "asset is in the Immich trash")
+        self.assertEqual(gateway.vision_notes, [])
+        self.assertEqual(gateway.chat_models, [])
+        self.assertEqual(immich.updated, [])
+        self.assertEqual(immich.attached, [])
+
+    def test_live_photo_motion_clip_is_skipped_without_fetching(self) -> None:
+        store = FakeStore()
+        store.motion_ids.add("asset-motion")
+        asset = _asset("asset-motion")
+        asset["type"] = "VIDEO"
+        asset["originalFileName"] = "IMG_0001.MOV"
+        immich = FakeImmich(asset)
+        gateway = FakeGateway('{"description":"x","tags":[]}')
+        service = MetadataService(store, immich, gateway)
+
+        outcome = service.process({"asset_id": "asset-motion", "description_written": None})
+
+        self.assertEqual(outcome.status, "skipped")
+        self.assertEqual(outcome.skip_reason, "live photo motion clip of a still image")
+        self.assertEqual(immich.fetched, [])
+        self.assertEqual(gateway.vision_notes, [])
+        self.assertEqual(immich.updated, [])
+
+    def test_live_photo_still_is_processed_normally(self) -> None:
+        asset = _asset("asset-still")
+        asset["livePhotoVideoId"] = "asset-motion"
+        immich = FakeImmich(asset)
+        service = MetadataService(
+            FakeStore(),
+            immich,
+            FakeGateway('{"description":"x","tags":[]}'),
+        )
+
+        outcome = service.process({"asset_id": "asset-still", "description_written": None})
+
+        self.assertEqual(outcome.status, "done")
+        self.assertEqual(outcome.description_written, "A family walking through a park.")
+        self.assertEqual(immich.fetched, ["asset-still"])
 
     def test_never_overwrites_human_description(self) -> None:
         store = FakeStore()

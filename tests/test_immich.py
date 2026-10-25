@@ -73,6 +73,51 @@ class ImmichClientTests(unittest.TestCase):
         self.assertEqual([item["id"] for item in client.iter_assets()], ["visible"])
         client.close()
 
+    def test_search_skips_offline_and_trashed_assets(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                json={
+                    "assets": {
+                        "items": [
+                            {"id": "visible", "type": "IMAGE"},
+                            {"id": "offline", "type": "IMAGE", "isOffline": True},
+                            {"id": "trashed", "type": "IMAGE", "isTrashed": True},
+                        ],
+                        "nextPage": None,
+                    }
+                },
+            )
+
+        http = httpx.Client(transport=httpx.MockTransport(handler), base_url="http://immich")
+        client = ImmichClient("http://immich", "secret", client=http)
+        self.assertEqual([item["id"] for item in client.iter_assets()], ["visible"])
+        client.close()
+
+    def test_inventory_includes_hidden_and_offline_assets(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                json={
+                    "assets": {
+                        "items": [
+                            {"id": "visible", "type": "IMAGE"},
+                            {"id": "hidden", "type": "VIDEO", "visibility": "hidden"},
+                            {"id": "offline", "type": "IMAGE", "isOffline": True},
+                        ],
+                        "nextPage": None,
+                    }
+                },
+            )
+
+        http = httpx.Client(transport=httpx.MockTransport(handler), base_url="http://immich")
+        client = ImmichClient("http://immich", "secret", client=http)
+        self.assertEqual(
+            [item["id"] for item in client.iter_inventory()],
+            ["visible", "hidden", "offline"],
+        )
+        client.close()
+
     def test_description_falls_back_to_put(self) -> None:
         methods: list[str] = []
 

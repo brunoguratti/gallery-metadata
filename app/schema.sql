@@ -8,9 +8,13 @@ CREATE TABLE IF NOT EXISTS assets (
     asset_id             text PRIMARY KEY,
     asset_type           text NOT NULL DEFAULT '',
     original_file_name   text NOT NULL DEFAULT '',
+    live_photo_video_id  text,
     source_updated_at    timestamptz,
     status               text NOT NULL DEFAULT 'pending'
-                         CHECK (status IN ('pending', 'processing', 'done', 'skipped', 'failed', 'dead')),
+                         CONSTRAINT assets_status_check
+                         CHECK (status IN (
+                             'pending', 'processing', 'done', 'skipped', 'failed', 'dead', 'trashed'
+                         )),
     attempts             int NOT NULL DEFAULT 0,
     next_attempt_at      timestamptz NOT NULL DEFAULT now(),
     last_error           text,
@@ -30,6 +34,19 @@ CREATE TABLE IF NOT EXISTS assets (
 
 -- Added after the first release, so keep it idempotent for existing databases.
 ALTER TABLE assets ADD COLUMN IF NOT EXISTS place_tags jsonb NOT NULL DEFAULT '[]'::jsonb;
+-- The motion clip a Live Photo links to (only set on the still image). The clip
+-- itself is an Immich internal and must never be described on its own.
+ALTER TABLE assets ADD COLUMN IF NOT EXISTS live_photo_video_id text;
+
+-- 'trashed' was added after the first release. Rebuild the inline check so an
+-- existing database accepts it as well (the drop is a no-op on a fresh one).
+ALTER TABLE assets DROP CONSTRAINT IF EXISTS assets_status_check;
+ALTER TABLE assets ADD CONSTRAINT assets_status_check
+    CHECK (status IN ('pending', 'processing', 'done', 'skipped', 'failed', 'dead', 'trashed'));
+
+CREATE INDEX IF NOT EXISTS assets_live_photo_video_idx
+    ON assets (live_photo_video_id)
+    WHERE live_photo_video_id IS NOT NULL;
 
 CREATE INDEX IF NOT EXISTS assets_work_idx
     ON assets (status, next_attempt_at, created_at);

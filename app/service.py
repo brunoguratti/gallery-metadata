@@ -9,7 +9,13 @@ from pathlib import Path
 from typing import Any
 
 from . import config, consistency, media, metadata, runtime, transcribe
-from .db import Store
+from .db import (
+    SKIP_HIDDEN_REASON,
+    SKIP_LIVE_PHOTO_REASON,
+    SKIP_OFFLINE_REASON,
+    SKIP_TRASHED_REASON,
+    Store,
+)
 from .gateway import GatewayClient, GatewayError
 from .geocode import Geocoder, PlaceTags, asset_gps
 from .immich import ImmichClient, ImmichError
@@ -377,6 +383,17 @@ class MetadataService:
             raise ServiceError("GALLERY_AI_GATEWAY_TOKEN is not set")
 
         asset_id = str(row["asset_id"])
+
+        # An iPhone Live Photo is a still image plus a motion clip. Immich shows
+        # the still, so describing the clip would create metadata for an asset
+        # the operator never sees. Sync records the link, and this check catches
+        # a clip that was queued before the link existed.
+        if self.store.is_live_photo_motion(asset_id):
+            out = Outcome(source_updated_at=row.get("source_updated_at"))
+            out.status = "skipped"
+            out.skip_reason = SKIP_LIVE_PHOTO_REASON
+            return out
+
         asset = self.immich.get_asset(asset_id)
         out = Outcome(source_updated_at=asset.get("updatedAt"))
 
@@ -386,12 +403,19 @@ class MetadataService:
         # enough to describe the asset. Skip them instead of retrying forever.
         if asset.get("visibility") == "hidden":
             out.status = "skipped"
-            out.skip_reason = "asset is hidden"
+            out.skip_reason = SKIP_HIDDEN_REASON
             return out
 
-        if asset.get("isTrashed") or asset.get("isOffline"):
+        # Trash is excluded from discovery, so this mostly covers an asset that
+        # was moved to the trash after it was queued. Mirror Immich's state
+        # locally and stop before any download or AI call.
+        if asset.get("isTrashed"):
+            out.status = "trashed"
+            out.skip_reason = SKIP_TRASHED_REASON
+            return out
+        if asset.get("isOffline"):
             out.status = "skipped"
-            out.skip_reason = "asset is trashed or offline"
+            out.skip_reason = SKIP_OFFLINE_REASON
             return out
         asset_type = str(asset.get("type") or "")
         if asset_type not in {"IMAGE", "VIDEO"}:
