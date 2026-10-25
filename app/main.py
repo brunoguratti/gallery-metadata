@@ -19,7 +19,7 @@ from fastapi import FastAPI, HTTPException, Query, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from . import config, runtime, visual
+from . import config, reference_analysis, runtime, visual
 from .db import Store
 from .gateway import GatewayClient
 from .immich import ImmichClient, ImmichError
@@ -93,7 +93,6 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-from . import reference_analysis
 reference_analysis.install(app)
 
 
@@ -106,7 +105,7 @@ class SettingsRequest(BaseModel):
     auto_tags: bool | None = None
     auto_description: bool | None = None
     auto_drain: bool | None = None
-    max_tags: int | None = Field(default=None, ge=1, le=50)
+    max_tags: int | None = Field(default=None, ge=1, le=20)
     ai_language: str | None = Field(default=None, max_length=16)
     tag_match_threshold: float | None = Field(default=None, ge=0.5, le=0.99)
     summary_ledger: bool | None = None
@@ -146,7 +145,7 @@ def _sweep_stale_tempdirs() -> int:
     count = 0
     tmp = Path(tempfile.gettempdir())
     try:
-        entries = list(tmp.glob("gallery-metadata-*"))
+        entries = list(tmp.glob("gallery-metadata-*")) + list(tmp.glob("creative-reference-*"))
     except OSError as exc:
         log.warning("temp sweep skipped: %s", exc)
         return 0
@@ -225,7 +224,7 @@ def ready() -> dict[str, Any]:
 
 @app.get("/api/status")
 def status() -> dict[str, Any]:
-    stats = _store().stats()
+    stats = _store().stats(max_attempts=config.settings.max_attempts)
     payload = _worker().status()
     return {
         "worker": {
@@ -242,7 +241,6 @@ def status() -> dict[str, Any]:
             "summary_model": config.settings.summary_model,
             "whisper_model": config.settings.whisper_model,
             "ai_language": config.settings.ai_language,
-            "tag_parent": config.settings.tag_parent,
             "auto_description": config.settings.auto_description,
             "auto_tags": config.settings.auto_tags,
             "auto_drain": config.settings.auto_drain,
@@ -364,7 +362,7 @@ def _decode_reference(value: str) -> bytes:
     if value.startswith("data:"):
         value = value.split(",", 1)[-1]
     try:
-        raw = base64.b64decode(value, validate=False)
+        raw = base64.b64decode(value, validate=True)
     except (ValueError, binascii.Error) as exc:
         raise HTTPException(status_code=400, detail="image_b64 is not valid base64") from exc
     if not raw:

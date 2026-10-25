@@ -27,6 +27,9 @@ log = logging.getLogger("gallery-metadata.visual")
 
 _DEFAULT_MODEL = "ViT-B-32__openai"
 
+_CLIP_MODEL_CACHE: dict[str, Any] = {"model": None, "at": 0.0}
+_CLIP_MODEL_TTL_S = 300.0
+
 
 class VisualSearchError(RuntimeError):
     pass
@@ -40,6 +43,11 @@ def _normalize_model(name: str | None) -> str:
 
 def _clip_model(dsn: str) -> str:
     """Read the configured CLIP model from Immich's system config."""
+    import time
+
+    cached_at = float(_CLIP_MODEL_CACHE.get("at") or 0.0)
+    if _CLIP_MODEL_CACHE.get("model") and time.monotonic() - cached_at < _CLIP_MODEL_TTL_S:
+        return str(_CLIP_MODEL_CACHE["model"])
     try:
         with psycopg.connect(dsn) as conn:
             row = conn.execute(
@@ -48,8 +56,12 @@ def _clip_model(dsn: str) -> str:
             ).fetchone()
     except Exception as exc:  # noqa: BLE001 — fall back to the configured default
         log.warning("could not read Immich CLIP model: %s", exc)
-        return _normalize_model(config.settings.visual_model)
-    return _normalize_model(row[0] if row else config.settings.visual_model)
+        model = _normalize_model(config.settings.visual_model)
+        _CLIP_MODEL_CACHE.update(model=model, at=time.monotonic())
+        return model
+    model = _normalize_model(row[0] if row else config.settings.visual_model)
+    _CLIP_MODEL_CACHE.update(model=model, at=time.monotonic())
+    return model
 
 
 def _encode_text(query: str, model: str, language: str | None) -> str:

@@ -60,7 +60,6 @@ class Settings:
     whisper_beam: int = max(1, _int("WHISPER_BEAM", 1))
     whisper_vad: bool = _bool("WHISPER_VAD", True)
 
-    tag_parent: str = _env("GALLERY_TAG_PARENT", "")
     tag_color: str = _env("GALLERY_TAG_COLOR", "#8b5cf6")
     max_tags: int = max(1, min(20, _int("GALLERY_MAX_TAGS", 8)))
     description_max_chars: int = max(80, min(4000, _int("GALLERY_DESCRIPTION_MAX_CHARS", 240)))

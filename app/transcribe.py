@@ -37,19 +37,16 @@ def _patch_av_open() -> None:
 _patch_av_open()
 
 _model: Any = None
-_model_lock = threading.Lock()
 _transcribe_lock = threading.Lock()
 
 
 def _get_model() -> Any:
     global _model
     if _model is None:
-        with _model_lock:
-            if _model is None:
-                from faster_whisper import WhisperModel  # heavy import, only when needed
+        from faster_whisper import WhisperModel  # heavy import, only when needed
 
-                log.info("loading whisper model '%s'", config.settings.whisper_model)
-                _model = WhisperModel(config.settings.whisper_model, device="cpu", compute_type="int8")
+        log.info("loading whisper model '%s'", config.settings.whisper_model)
+        _model = WhisperModel(config.settings.whisper_model, device="cpu", compute_type="int8")
     return _model
 
 
@@ -80,9 +77,3 @@ def transcribe(wav_path: Path) -> dict[str, Any]:
         "text": text,
     }
 
-
-def warmup() -> None:
-    try:
-        _get_model()
-    except Exception as exc:  # noqa: BLE001
-        log.warning("whisper warmup failed: %s", exc)

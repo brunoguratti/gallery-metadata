@@ -178,7 +178,6 @@ The video-continuity keys below also need to be added to `home-platform`'s
 | `GALLERY_LEDGER_MODEL` | `GALLERY_SUMMARY_MODEL` | model that extracts the sheet |
 | `GALLERY_LEDGER_VALUE_SIMILARITY` | `0.95` | cosine at/above which two appearance values count as the same wording |
 | `GALLERY_VIDEO_FRAME_MAX_WIDTH` | `768` | longest side of each sampled JPEG |
-| `GALLERY_TAG_PARENT` | *(empty)* | tags are flat; leave empty |
 | `GALLERY_EMBED_MODEL` | `nomic-embed-text` | keeps the tag vocabulary stable |
 | `GALLERY_TAG_MATCH_THRESHOLD` | `0.84` | cosine at/above which a suggestion reuses a tag |
 | `GALLERY_IMMICH_DB_DSN` | — | read-only Immich DSN for Visual search (`gallery_search_ro`) |

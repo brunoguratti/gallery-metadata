@@ -326,6 +326,40 @@ class ServiceTests(unittest.TestCase):
         # The temporary original, audio and frames are gone after the job.
         self.assertFalse(captured["temp"].exists())
 
+    def test_empty_model_tags_still_detach_previous(self) -> None:
+        """Regression: an empty model reply must not leave stale Immich tags."""
+        immich = FakeImmich(
+            _asset("asset-empty-tags"),
+            tags=[{"id": "tag-old", "name": "old", "value": "old"}],
+        )
+        service = MetadataService(
+            FakeStore(), immich, FakeGateway('{"description":"x","tags":[]}')
+        )
+        outcome = service.process(
+            {"asset_id": "asset-empty-tags", "description_written": None, "tags": ["old"]}
+        )
+        self.assertEqual(outcome.tags, [])
+        self.assertEqual(immich.detached, [("tag-old", ["asset-empty-tags"])])
+        self.assertEqual(immich.attached, [])
+
+    def test_unresolvable_tag_does_not_crash(self) -> None:
+        """Regression: tagvocab logged `out` (NameError) on 409/hierarchical conflicts."""
+        from app.immich import ImmichError
+        from app.tagvocab import TagVocabulary
+
+        class ConflictImmich(FakeImmich):
+            def create_tag(self, name, *, parent_id=None, color=None):
+                raise ImmichError("exists", status=409)
+
+            def list_tags(self):
+                return [
+                    {"id": "p", "name": "AI", "value": "AI"},
+                    {"id": "c", "name": "AI/x", "value": "AI/x", "parentId": "p"},
+                ]
+
+        vocab = TagVocabulary(FakeStore(), ConflictImmich(_asset("a2")), FakeGateway('{"tags":[]}'))
+        self.assertEqual(vocab.apply("a2", ["forest"]), ["forest"])
+
     def test_video_falls_back_when_summary_model_fails(self) -> None:
         class FailingSummaryGateway(FakeGateway):
             def chat_text(self, messages, *, model=None, **kwargs):

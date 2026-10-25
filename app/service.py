@@ -101,6 +101,13 @@ class MetadataService:
         text = str(result.get("text") or "").strip()
         return text or None
 
+    def _thumbnail_caption(self, asset: dict[str, Any], out: Outcome) -> str | None:
+        """Single-image fallback when the full video pipeline is skipped."""
+        caption, error = self._visual_caption(asset)
+        if error:
+            out.metadata["caption_error"] = error
+        return caption
+
     def _video_caption(self, asset: dict[str, Any], out: Outcome, tmp: Path) -> str | None:
         """Describe a whole video: several frames, then one consolidation pass."""
         asset_id = str(asset["id"])
@@ -111,20 +118,14 @@ class MetadataService:
             out.metadata["video_skipped"] = (
                 f"video is {duration:.0f}s, limit is {config.settings.max_video_seconds:.0f}s"
             )
-            caption, error = self._visual_caption(asset)
-            if error:
-                out.metadata["caption_error"] = error
-            return caption
+            return self._thumbnail_caption(asset, out)
 
         source = tmp / "source"
         try:
             self.immich.download_original(asset_id, source)
         except ImmichError as exc:
             out.metadata["frames_error"] = f"{type(exc).__name__}: {exc}"
-            caption, error = self._visual_caption(asset)
-            if error:
-                out.metadata["caption_error"] = error
-            return caption
+            return self._thumbnail_caption(asset, out)
 
         if not duration:
             duration = media.probe_duration(source)
@@ -135,10 +136,7 @@ class MetadataService:
                 f"video is {duration:.0f}s, limit is {config.settings.max_video_seconds:.0f}s"
             )
             out.metadata["transcript_skipped"] = out.metadata["video_skipped"]
-            caption, error = self._visual_caption(asset)
-            if error:
-                out.metadata["caption_error"] = error
-            return caption
+            return self._thumbnail_caption(asset, out)
 
         transcript = self._transcript_from_source(source, asset_id, out, tmp)
         out.transcript = transcript
@@ -207,10 +205,7 @@ class MetadataService:
             out.metadata["summary_model"] = "fallback"
             return fallback
 
-        caption, error = self._visual_caption(asset)
-        if error:
-            out.metadata["caption_error"] = error
-        return caption
+        return self._thumbnail_caption(asset, out)
 
     def _continuity(
         self,
@@ -467,17 +462,15 @@ class MetadataService:
             out.metadata["tag_model_error"] = f"{type(exc).__name__}: {exc}"
 
         # Only extract tags from model output; keep the rich caption as description
-        _, tags = metadata.normalise_analysis(
+        tags = metadata.extract_tags(
             metadata.parse_model_json(raw_text),
-            caption=caption,
-            max_chars=config.settings.description_max_chars,
             max_tags=runtime.get_int("max_tags", config.settings.max_tags),
         )
         out.generated_description = description
         out.tags = tags
 
         if runtime.get_bool("auto_tags", config.settings.auto_tags):
-            previous_tags = [str(tag) for tag in (row.get("tags") or [])] if tags else []
+            previous_tags = [str(tag) for tag in (row.get("tags") or []) if str(tag)]
             out.tags = self.tags.apply(asset_id, tags, previous_tags=previous_tags)
             out.metadata["tags_applied"] = out.tags
             if previous_tags:

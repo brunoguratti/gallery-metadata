@@ -48,12 +48,12 @@ class ImmichClientTests(unittest.TestCase):
 
         http = httpx.Client(transport=httpx.MockTransport(handler), base_url="http://immich")
         client = ImmichClient("http://immich", "secret", client=http)
-        items = list(client.iter_assets(page_size=2))
+        items = list(client.iter_inventory(page_size=2))
         self.assertEqual([item["id"] for item in items], ["a", "b"])
         self.assertEqual(seen_pages, [1, 2])
         client.close()
 
-    def test_search_skips_hidden_assets(self) -> None:
+    def test_inventory_includes_hidden_assets_for_worker_classification(self) -> None:
         def handler(request: httpx.Request) -> httpx.Response:
             return httpx.Response(
                 200,
@@ -70,10 +70,12 @@ class ImmichClientTests(unittest.TestCase):
 
         http = httpx.Client(transport=httpx.MockTransport(handler), base_url="http://immich")
         client = ImmichClient("http://immich", "secret", client=http)
-        self.assertEqual([item["id"] for item in client.iter_assets()], ["visible"])
+        self.assertEqual(
+            [item["id"] for item in client.iter_inventory()], ["visible", "motion"]
+        )
         client.close()
 
-    def test_search_skips_offline_and_trashed_assets(self) -> None:
+    def test_inventory_includes_offline_and_trashed_for_worker_classification(self) -> None:
         def handler(request: httpx.Request) -> httpx.Response:
             return httpx.Response(
                 200,
@@ -91,7 +93,10 @@ class ImmichClientTests(unittest.TestCase):
 
         http = httpx.Client(transport=httpx.MockTransport(handler), base_url="http://immich")
         client = ImmichClient("http://immich", "secret", client=http)
-        self.assertEqual([item["id"] for item in client.iter_assets()], ["visible"])
+        self.assertEqual(
+            [item["id"] for item in client.iter_inventory()],
+            ["visible", "offline", "trashed"],
+        )
         client.close()
 
     def test_inventory_includes_hidden_and_offline_assets(self) -> None:

@@ -76,9 +76,6 @@ class Worker:
         if self._thread:
             self._thread.join(timeout=15)
 
-    def wake(self) -> None:
-        self._wake.set()
-
     def request_sync(self) -> None:
         with self._lock:
             self._sync_requested = True
@@ -273,7 +270,7 @@ class Worker:
         }
 
     def drain(self, limit: int | None = None) -> int:
-        limit = max(1, min(500, limit or config.settings.batch_size))
+        limit = max(1, min(2000, limit or config.settings.batch_size))
         run_id = self.store.start_run("drain", {"limit": limit})
         self.state.batch_total = limit
         self.state.batch_done = 0

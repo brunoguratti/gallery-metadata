@@ -53,13 +53,8 @@ CREATE INDEX IF NOT EXISTS assets_work_idx
 CREATE INDEX IF NOT EXISTS assets_processed_idx
     ON assets (processed_at DESC NULLS LAST);
 
--- Persistent cache for Immich tag ids. A missing row is harmless: the resolver
--- reloads Immich's tag list and recreates/finds the tag.
-CREATE TABLE IF NOT EXISTS tag_cache (
-    name       text PRIMARY KEY,
-    tag_id     text NOT NULL,
-    updated_at timestamptz NOT NULL DEFAULT now()
-);
+-- tag_cache was removed: the resolver reloads Immich's tag list directly.
+DROP TABLE IF EXISTS tag_cache;
 
 -- Reverse-geocode cache: a rounded coordinate -> the (parent, child) place tag
 -- pairs and the raw Nominatim answer. Shared across restarts so a public

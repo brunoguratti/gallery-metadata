@@ -28,13 +28,11 @@ _SCHEMA = Path(__file__).with_name("schema.sql").read_text(encoding="utf-8")
 # Reasons that only describe an asset's current state. If the asset becomes
 # eligible again (restored from the trash, unhidden, motion clip unlinked) a
 # later sync requeues it instead of leaving it skipped forever.
-SKIP_UNSEEN_REASON = "asset is in the Immich trash or no longer visible"
 SKIP_LIVE_PHOTO_REASON = "live photo motion clip of a still image"
 SKIP_HIDDEN_REASON = "asset is hidden"
 SKIP_OFFLINE_REASON = "asset is offline"
 SKIP_TRASHED_REASON = "asset is in the Immich trash"
 _RECOVERABLE_SKIPS = (
-    SKIP_UNSEEN_REASON,
     SKIP_LIVE_PHOTO_REASON,
     SKIP_HIDDEN_REASON,
     SKIP_OFFLINE_REASON,
@@ -80,9 +78,15 @@ class Store:
             yield conn
 
     def ensure_schema(self) -> None:
-        statements = [part.strip() for part in re.split(r";\s*(?:\n|$)", _SCHEMA) if part.strip()]
         with self.pool.connection() as conn, conn.transaction():
             conn.execute("SELECT pg_advisory_xact_lock(hashtext('gallery_metadata_schema'))")
+            try:
+                # One round-trip when the driver allows multi-statement strings.
+                conn.execute(_SCHEMA)
+                return
+            except Exception:
+                pass
+            statements = [part.strip() for part in re.split(r";\s*(?:\n|$)", _SCHEMA) if part.strip()]
             for statement in statements:
                 conn.execute(statement)
 
@@ -425,7 +429,7 @@ class Store:
             return status
 
     # -- status / inspection ----------------------------------------------
-    def stats(self) -> dict[str, Any]:
+    def stats(self, *, max_attempts: int = 3) -> dict[str, Any]:
         with self.pool.connection() as conn:
             rows = conn.execute("SELECT status, count(*)::int AS count FROM assets GROUP BY status").fetchall()
             counts = {row["status"]: row["count"] for row in rows}
@@ -436,7 +440,8 @@ class Store:
             ).fetchone()
             next_row = conn.execute(
                 "SELECT min(next_attempt_at) AS next_attempt_at FROM assets "
-                "WHERE status IN ('pending', 'failed') AND attempts < 100"
+                "WHERE status IN ('pending', 'failed') AND attempts < %s",
+                (max_attempts,),
             ).fetchone()
             windows = conn.execute(
                 """
@@ -499,7 +504,7 @@ class Store:
                 raise ValueError(f"unknown window: {window}")
             clauses.append(
                 "(status IN ('failed', 'dead') "
-                "OR processed_at >= now() - make_interval(hours => %s))"
+                "OR processed_at >= now() - (%s * interval '1 hour'))"
             )
             params.append(hours)
         statement = (
@@ -545,11 +550,12 @@ class Store:
         sql += " ORDER BY updated_at DESC LIMIT %s OFFSET %s"
         params.extend([limit, offset])
         with self.pool.connection() as conn:
-            return conn.execute(sql, params).fetchall()
+            return [dict(row) for row in conn.execute(sql, params).fetchall()]
 
     def get_asset(self, asset_id: str) -> dict[str, Any] | None:
         with self.pool.connection() as conn:
-            return conn.execute("SELECT * FROM assets WHERE asset_id = %s", (asset_id,)).fetchone()
+            row = conn.execute("SELECT * FROM assets WHERE asset_id = %s", (asset_id,)).fetchone()
+            return dict(row) if row is not None else None
 
     # -- tag vocabulary ----------------------------------------------------
     def alias_map(self) -> dict[str, str]:
@@ -607,17 +613,6 @@ class Store:
                 (name,),
             )
 
-    def tag_usage_counts(self, *, limit: int = 200) -> list[dict[str, Any]]:
-        with self.pool.connection() as conn:
-            return conn.execute(
-                """
-                SELECT value AS name, count(*)::int AS count
-                FROM assets, jsonb_array_elements_text(assets.tags) AS value
-                GROUP BY value ORDER BY count DESC, value LIMIT %s
-                """,
-                (limit,),
-            ).fetchall()
-
     def assets_with_tags(self) -> list[dict[str, Any]]:
         with self.pool.connection() as conn:
             return conn.execute(
@@ -635,7 +630,6 @@ class Store:
         with self.pool.connection() as conn:
             conn.execute("DELETE FROM tag_vocabulary")
             conn.execute("DELETE FROM tag_aliases")
-            conn.execute("DELETE FROM tag_cache")
 
     def reset_for_regeneration(self) -> int:
         with self.pool.connection() as conn:
@@ -653,26 +647,6 @@ class Store:
                 """
             )
             return result.rowcount or 0
-
-    # -- tag cache ---------------------------------------------------------
-    def tag_cache_get(self, name: str) -> str | None:
-        with self.pool.connection() as conn:
-            row = conn.execute("SELECT tag_id FROM tag_cache WHERE name = %s", (name,)).fetchone()
-        return row["tag_id"] if row else None
-
-    def tag_cache_put(self, name: str, tag_id: str) -> None:
-        with self.pool.connection() as conn:
-            conn.execute(
-                """
-                INSERT INTO tag_cache (name, tag_id) VALUES (%s, %s)
-                ON CONFLICT (name) DO UPDATE SET tag_id = EXCLUDED.tag_id, updated_at = now()
-                """,
-                (name, tag_id),
-            )
-
-    def tag_cache_clear(self) -> None:
-        with self.pool.connection() as conn:
-            conn.execute("DELETE FROM tag_cache")
 
     # -- place tags / geocoding -------------------------------------------
     def set_place_tags(self, asset_id: str, place_tags: list[Any]) -> None:
@@ -726,10 +700,6 @@ class Store:
                 """,
                 (coord, Jsonb(pairs), Jsonb(payload) if payload else None),
             )
-
-    def geocode_cache_clear(self) -> None:
-        with self.pool.connection() as conn:
-            conn.execute("DELETE FROM geocode_cache")
 
     # -- runs --------------------------------------------------------------
     def start_run(self, kind: str, detail: dict[str, Any] | None = None) -> int:

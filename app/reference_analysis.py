@@ -22,6 +22,7 @@ MAX_BYTES = 64 * 1024 * 1024
 MAX_SECONDS = 180
 INTERVAL_SECONDS = 6
 _CACHE = OrderedDict()
+_CACHE_LOCK = threading.Lock()
 _BUSY = threading.Lock()
 
 
@@ -40,9 +41,10 @@ def analyze(raw):
     ])
     key = hashlib.sha256(signature.encode() + raw).hexdigest()
 
-    if key in _CACHE:
-        _CACHE.move_to_end(key)
-        return copy.deepcopy(_CACHE[key])
+    with _CACHE_LOCK:
+        if key in _CACHE:
+            _CACHE.move_to_end(key)
+            return copy.deepcopy(_CACHE[key])
 
     with tempfile.TemporaryDirectory(
         prefix="creative-reference-"
@@ -207,9 +209,10 @@ def analyze(raw):
             result["limitations"].extend(result["errors"])
 
         if result["status"] == "done":
-            _CACHE[key] = copy.deepcopy(result)
-            while len(_CACHE) > 8:
-                _CACHE.popitem(last=False)
+            with _CACHE_LOCK:
+                _CACHE[key] = copy.deepcopy(result)
+                while len(_CACHE) > 8:
+                    _CACHE.popitem(last=False)
 
         return result
 

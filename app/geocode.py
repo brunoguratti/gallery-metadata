@@ -252,13 +252,18 @@ class PlaceTags:
             return
         tags = self.immich.list_tags()
         by_id = {str(tag.get("id")): tag for tag in tags}
+        # Only a tag that actually has children counts as a hierarchy parent.
+        # Otherwise a flat AI tag that happens to be named "place" would be
+        # reused as the parent of "place/High Park".
+        parent_ids = {str(tag.get("parentId")) for tag in tags if tag.get("parentId")}
         parents: dict[str, dict[str, Any]] = {}
         children: dict[tuple[str, str], dict[str, Any]] = {}
         for tag in tags:
             parent_id = tag.get("parentId")
             name = str(tag.get("name") or tag.get("value") or "").strip()
             if not parent_id:
-                parents[name.casefold()] = tag
+                if str(tag.get("id")) in parent_ids:
+                    parents[name.casefold()] = tag
                 continue
             parent_name = str((by_id.get(str(parent_id)) or {}).get("name") or "").strip()
             children[(parent_name.casefold(), name.casefold())] = tag

@@ -27,11 +27,18 @@ log = logging.getLogger("gallery-metadata.tagvocab")
 
 
 def normalize(name: str) -> str:
-    """Lowercase and collapse separators. No stemming or synonym substitution."""
-    text = (name or "").strip().lower().replace("_", " ").replace("-", " ")
-    text = text.replace("'s", "").replace("’s", "")
-    text = re.sub(r"[^\w\s']", " ", text)
-    return re.sub(r"\s+", " ", text).strip()
+    """Lowercase and collapse separators. No stemming or synonym substitution.
+
+    Mirrors :func:`app.metadata.sanitize_tags` (minus stop-words/length cap)
+    so vocabulary keys and tag cleaning never drift apart.
+    """
+    import unicodedata
+
+    text = unicodedata.normalize("NFKC", str(name or "")).casefold()
+    text = text.replace("&", " and ")
+    text = text.replace("_", " ").replace("-", " ")
+    text = re.sub(r"[^\w\s'’-]", " ", text, flags=re.UNICODE)
+    return re.sub(r"\s+", " ", text).strip(" -'’")
 
 
 def cosine(a: list[float], b: list[float]) -> float:
@@ -149,9 +156,6 @@ class TagVocabulary:
         return None
 
     # -- resolution --------------------------------------------------------
-    def resolve(self, raw: str) -> str | None:
-        return self.resolve_many([raw]).get(normalize(raw))
-
     def resolve_many(self, raw_tags: list[str]) -> dict[str, str]:
         """Map each raw tag to a canonical flat tag, embedding the unknowns once."""
         aliases = self._aliases_now()
@@ -250,7 +254,7 @@ class TagVocabulary:
         if refs:
             self.immich.tag_assets(asset_id, [str(ref["id"]) for ref in refs])
         if skipped_conflict:
-            out.metadata["tags_skipped_conflict"] = skipped_conflict
+            log.warning("tags skipped (unresolvable in Immich): %s", skipped_conflict)
         for name in resolved:
             self.store.vocabulary_bump(name)
         return resolved

@@ -283,11 +283,11 @@ class MergedLedger:
                 "These describe the same appearance; do not present the difference as a change."
             )
 
-        for change in self.changes:
-            lines.append(
-                f'- Verified change at frame {change.frame}: {change.what} becomes {change.to} '
-                f'— "{change.evidence}".'
-            )
+        lines.extend(
+            f'- Verified change at frame {change.frame}: {change.what} becomes {change.to} '
+            f'— "{change.evidence}".'
+            for change in self.changes
+        )
         if not self.changes:
             lines.append("- No appearance or setting change is described by the frames.")
         return "\n".join(lines)

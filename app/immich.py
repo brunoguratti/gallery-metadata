@@ -45,7 +45,8 @@ class ImmichClient:
             follow_redirects=True,
             headers={"accept": "application/json"},
         )
-        self._client.headers.setdefault("x-api-key", self.api_key)
+        if self.api_key:
+            self._client.headers.setdefault("x-api-key", self.api_key)
 
     @property
     def configured(self) -> bool:
@@ -114,23 +115,6 @@ class ImmichClient:
                 page = int(next_page)
             except (TypeError, ValueError):
                 return
-
-    def iter_assets(self, *, page_size: int = 500) -> Iterator[dict[str, Any]]:
-        """Walk only assets the metadata pipeline can describe.
-
-        Hidden assets are Immich internals (Live Photo motion clips, uploads the
-        operator hid) and deliberately have no thumbnails or smart-search data.
-        An offline asset has no readable original, and a trashed asset is not
-        shown in the timeline; neither needs metadata.
-        """
-        for item in self.iter_inventory(page_size=page_size):
-            if (
-                item.get("visibility") == "hidden"
-                or item.get("isOffline")
-                or item.get("isTrashed")
-            ):
-                continue
-            yield item
 
     def thumbnail(self, asset_id: str) -> bytes:
         response = self._request(

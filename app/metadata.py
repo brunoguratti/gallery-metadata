@@ -129,6 +129,13 @@ def normalise_analysis(
     return clamp_text(description, max_chars), sanitize_tags(tags, limit=max_tags)
 
 
+def extract_tags(raw: dict[str, Any] | None, *, max_tags: int) -> list[str]:
+    """Tags only: the service keeps the caption as description, never the model text."""
+    if not isinstance(raw, dict):
+        return []
+    return sanitize_tags(raw.get("tags") or raw.get("keywords") or [], limit=max_tags)
+
+
 def description_action(
     current: str | None,
     generated: str | None,
