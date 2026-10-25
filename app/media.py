@@ -66,6 +66,7 @@ def extract_frames(
     count: int,
     max_width: int = 768,
     timeout: int | None = None,
+    interval_s: float | None = None,
 ) -> list[tuple[float, Path]]:
     """Extract evenly spaced JPEG frames from ``source``.
 
@@ -73,6 +74,8 @@ def extract_frames(
     produce is skipped so one bad seek does not lose the whole video. The
     caller owns ``destination`` and must remove it when the job finishes.
     """
+    if interval_s is not None and interval_s <= 0:
+        raise ValueError("interval_s must be positive")
     if count <= 0 or duration_s <= 0:
         return []
     destination.mkdir(parents=True, exist_ok=True)
@@ -81,7 +84,10 @@ def extract_frames(
     for index in range(count):
         # Midpoints, not edges: the first and last frames of a phone clip are
         # often black or mid-transition.
-        stamp = duration_s * (index + 0.5) / count
+        stamp = (
+            index * interval_s if interval_s is not None
+            else duration_s * (index + 0.5) / count
+        )
         stamp = min(max(stamp, 0.0), max(0.0, duration_s - 0.05))
         target = destination / f"frame-{index:02d}.jpg"
         command = [
