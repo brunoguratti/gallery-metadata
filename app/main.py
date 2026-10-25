@@ -114,7 +114,7 @@ class SettingsRequest(BaseModel):
 
 
 class RequeueRequest(BaseModel):
-    window: Literal["24h", "7d", "30d", "all"] = "24h"
+    window: Literal["failed", "24h", "7d", "30d", "all"] = "24h"
     asset_type: Literal["IMAGE", "VIDEO"] | None = None
     limit: int | None = Field(default=None, ge=1, le=2000)
     sync: bool = False

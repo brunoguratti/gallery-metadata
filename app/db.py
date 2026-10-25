@@ -479,17 +479,28 @@ class Store:
         return [dict(row) for row in rows]
 
     def requeue_window(self, window: str, *, asset_type: str | None = None) -> int:
-        """Requeue processed assets in a time window so they are regenerated."""
-        clauses = ["status NOT IN ('processing', 'trashed')"]
+        """Requeue processed assets in a time window so they are regenerated.
+
+        ``failed``/``dead`` are always included, whatever the window: they have
+        no successful ``processed_at`` to compare against, and retrying them is
+        the main reason to press Re-run. ``skipped`` is never included — those
+        assets are hidden, offline or Live Photo clips and would skip again.
+        """
+        clauses = ["status NOT IN ('processing', 'trashed', 'skipped')"]
         params: list[object] = []
         if asset_type:
             clauses.append("asset_type = %s")
             params.append(asset_type)
-        if window != "all":
+        if window == "failed":
+            clauses.append("status IN ('failed', 'dead')")
+        elif window != "all":
             hours = {"24h": 24, "7d": 24 * 7, "30d": 24 * 30}.get(window)
             if hours is None:
                 raise ValueError(f"unknown window: {window}")
-            clauses.append("processed_at >= now() - make_interval(hours => %s)")
+            clauses.append(
+                "(status IN ('failed', 'dead') "
+                "OR processed_at >= now() - make_interval(hours => %s))"
+            )
             params.append(hours)
         statement = (
             "UPDATE assets SET status = 'pending', attempts = 0, next_attempt_at = now(), "
