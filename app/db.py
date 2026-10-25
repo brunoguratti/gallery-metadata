@@ -25,6 +25,22 @@ log = logging.getLogger("gallery-metadata.db")
 
 _SCHEMA = Path(__file__).with_name("schema.sql").read_text(encoding="utf-8")
 
+# Reasons that only describe an asset's current state. If the asset becomes
+# eligible again (restored from the trash, unhidden, motion clip unlinked) a
+# later sync requeues it instead of leaving it skipped forever.
+SKIP_UNSEEN_REASON = "asset is in the Immich trash or no longer visible"
+SKIP_LIVE_PHOTO_REASON = "live photo motion clip of a still image"
+SKIP_HIDDEN_REASON = "asset is hidden"
+SKIP_OFFLINE_REASON = "asset is offline"
+SKIP_TRASHED_REASON = "asset is in the Immich trash"
+_RECOVERABLE_SKIPS = (
+    SKIP_UNSEEN_REASON,
+    SKIP_LIVE_PHOTO_REASON,
+    SKIP_HIDDEN_REASON,
+    SKIP_OFFLINE_REASON,
+    SKIP_TRASHED_REASON,
+)
+
 
 class Store:
     def __init__(self, dsn: str) -> None:
@@ -83,20 +99,25 @@ class Store:
             for asset in assets:
                 cur.execute(
                     """
-                    INSERT INTO assets (asset_id, asset_type, original_file_name, source_updated_at)
-                    VALUES (%s, %s, %s, %s)
+                    INSERT INTO assets (
+                        asset_id, asset_type, original_file_name, live_photo_video_id, source_updated_at
+                    )
+                    VALUES (%s, %s, %s, %s, %s)
                     ON CONFLICT (asset_id) DO UPDATE SET
                         asset_type = EXCLUDED.asset_type,
                         original_file_name = EXCLUDED.original_file_name,
+                        live_photo_video_id = EXCLUDED.live_photo_video_id,
                         updated_at = now()
                     WHERE assets.asset_type IS DISTINCT FROM EXCLUDED.asset_type
                        OR assets.original_file_name IS DISTINCT FROM EXCLUDED.original_file_name
+                       OR assets.live_photo_video_id IS DISTINCT FROM EXCLUDED.live_photo_video_id
                     RETURNING (xmax = 0) AS inserted
                     """,
                     (
                         asset["id"],
                         asset.get("type") or "",
                         asset.get("originalFileName") or "",
+                        asset.get("livePhotoVideoId") or None,
                         asset.get("updatedAt"),
                     ),
                 )
@@ -109,11 +130,14 @@ class Store:
         with self.pool.connection() as conn:
             conn.execute(
                 """
-                INSERT INTO assets (asset_id, asset_type, original_file_name, source_updated_at, status)
-                VALUES (%s, %s, %s, %s, 'pending')
+                INSERT INTO assets (
+                    asset_id, asset_type, original_file_name, live_photo_video_id, source_updated_at, status
+                )
+                VALUES (%s, %s, %s, %s, %s, 'pending')
                 ON CONFLICT (asset_id) DO UPDATE SET
                     asset_type = EXCLUDED.asset_type,
                     original_file_name = EXCLUDED.original_file_name,
+                    live_photo_video_id = EXCLUDED.live_photo_video_id,
                     source_updated_at = EXCLUDED.source_updated_at,
                     status = CASE WHEN %s THEN 'pending' ELSE assets.status END,
                     attempts = CASE WHEN %s THEN 0 ELSE assets.attempts END,
@@ -125,12 +149,136 @@ class Store:
                     asset["id"],
                     asset.get("type") or "",
                     asset.get("originalFileName") or "",
+                    asset.get("livePhotoVideoId") or None,
                     asset.get("updatedAt"),
                     force,
                     force,
                     force,
                 ),
             )
+
+    def trash_missing_assets(self, present_ids: set[str], *, reason: str) -> int:
+        """Mirror Immich's trash: any local row absent from the inventory is trashed.
+
+        Discovery is a complete walk of every non-trashed asset. A row that was
+        queued (or already done) before its asset was moved to the trash is
+        therefore absent from that walk. Marking it ``trashed`` keeps the local
+        state and the console honest, and keeps the row out of the queue.
+        """
+        with self.pool.connection() as conn:
+            result = conn.execute(
+                """
+                UPDATE assets SET
+                    status = 'trashed',
+                    last_error = %s,
+                    next_attempt_at = now(),
+                    updated_at = now()
+                WHERE status <> 'processing'
+                  AND NOT (asset_id = ANY(%s::text[]))
+                  AND (status <> 'trashed' OR last_error IS DISTINCT FROM %s)
+                """,
+                (reason[:2000], list(present_ids), reason[:2000]),
+            )
+            return result.rowcount or 0
+
+    def restore_seen_assets(self, seen_ids: set[str]) -> int:
+        """Requeue rows that were only out of eligibility, not really processed.
+
+        A restored trash item, an unhidden asset or an unlinked Live Photo clip
+        is visible again. Its row may still be ``trashed`` or ``skipped`` from an
+        earlier sync, and discovery deliberately never requeues rows on its own,
+        so put it back in the queue here.
+        """
+        if not seen_ids:
+            return 0
+        with self.pool.connection() as conn:
+            result = conn.execute(
+                """
+                UPDATE assets SET
+                    status = 'pending',
+                    attempts = 0,
+                    last_error = NULL,
+                    processed_at = NULL,
+                    next_attempt_at = now(),
+                    updated_at = now()
+                WHERE status IN ('skipped', 'trashed')
+                  AND asset_id = ANY(%s::text[])
+                  AND last_error = ANY(%s::text[])
+                """,
+                (list(seen_ids), list(_RECOVERABLE_SKIPS)),
+            )
+            return result.rowcount or 0
+
+    def skip_inactive_assets(self, asset_ids: set[str], *, reason: str) -> int:
+        """Skip queued rows for hidden or offline assets Immich will not serve."""
+        if not asset_ids:
+            return 0
+        with self.pool.connection() as conn:
+            result = conn.execute(
+                """
+                UPDATE assets SET
+                    status = 'skipped',
+                    last_error = %s,
+                    processed_at = now(),
+                    next_attempt_at = now(),
+                    updated_at = now()
+                WHERE asset_id = ANY(%s::text[])
+                  AND status IN ('pending', 'failed', 'dead')
+                """,
+                (reason[:2000], list(asset_ids)),
+            )
+            return result.rowcount or 0
+
+    def mark_trashed(self, asset_id: str, reason: str) -> None:
+        """Record that a queued asset moved to the Immich trash after discovery."""
+        with self.pool.connection() as conn:
+            conn.execute(
+                """
+                UPDATE assets SET
+                    status = 'trashed',
+                    last_error = %s,
+                    next_attempt_at = now(),
+                    updated_at = now()
+                WHERE asset_id = %s
+                """,
+                (reason[:2000], asset_id),
+            )
+
+    def skip_live_photo_motions(self, video_ids: set[str], *, reason: str) -> int:
+        """Skip motion clips that are linked to a still image (iPhone Live Photos).
+
+        Immich normally marks these clips ``hidden``, but a clip can still be in
+        the queue from before it was linked, and older imports can leave it
+        visible. The still image is the asset Immich shows, so the clip never
+        needs its own description or tags.
+        """
+        if not video_ids:
+            return 0
+        with self.pool.connection() as conn:
+            result = conn.execute(
+                """
+                UPDATE assets SET
+                    status = 'skipped',
+                    last_error = %s,
+                    processed_at = COALESCE(processed_at, now()),
+                    next_attempt_at = now(),
+                    updated_at = now()
+                WHERE asset_id = ANY(%s::text[])
+                  AND status <> 'processing'
+                  AND (status <> 'skipped' OR last_error IS DISTINCT FROM %s)
+                """,
+                (reason[:2000], list(video_ids), reason[:2000]),
+            )
+            return result.rowcount or 0
+
+    def is_live_photo_motion(self, asset_id: str) -> bool:
+        """True when a still image in the library links to this video clip."""
+        with self.pool.connection() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM assets WHERE live_photo_video_id = %s LIMIT 1",
+                (asset_id,),
+            ).fetchone()
+        return row is not None
 
     def reset_processing(self) -> int:
         with self.pool.connection() as conn:
@@ -310,6 +458,7 @@ class Store:
             "done": counts.get("done", 0),
             "failed": counts.get("failed", 0) + counts.get("dead", 0),
             "skipped": counts.get("skipped", 0),
+            "trashed": counts.get("trashed", 0),
             "processing": counts.get("processing", 0),
             "processed_24h": windows["processed_24h"] if windows else 0,
             "processed_7d": windows["processed_7d"] if windows else 0,
@@ -319,9 +468,19 @@ class Store:
             "recent_runs": recent,
         }
 
+    def failed_assets(self, limit: int = 50) -> list[dict[str, Any]]:
+        """Failed and dead assets with their last error, newest first."""
+        with self.pool.connection() as conn:
+            rows = conn.execute(
+                "SELECT asset_id, status, attempts, last_error, updated_at FROM assets "
+                "WHERE status IN ('failed', 'dead') ORDER BY updated_at DESC LIMIT %s",
+                (max(1, min(200, limit)),),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def requeue_window(self, window: str, *, asset_type: str | None = None) -> int:
         """Requeue processed assets in a time window so they are regenerated."""
-        clauses = ["status <> 'processing'"]
+        clauses = ["status NOT IN ('processing', 'trashed')"]
         params: list[object] = []
         if asset_type:
             clauses.append("asset_type = %s")
@@ -479,6 +638,7 @@ class Store:
                     last_error = NULL,
                     processed_at = NULL,
                     updated_at = now()
+                WHERE status <> 'trashed'
                 """
             )
             return result.rowcount or 0

@@ -12,6 +12,7 @@ import binascii
 import logging
 from contextlib import asynccontextmanager
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException, Query, Response
@@ -66,6 +67,7 @@ async def lifespan(_: FastAPI):
 
     store = Store(config.settings.db_dsn)
     store.open()
+    _sweep_stale_tempdirs()
     runtime.load(store)
     immich = ImmichClient()
     gateway = GatewayClient()
@@ -90,6 +92,9 @@ app = FastAPI(
     description="Descriptions, tags and transcripts for the home Immich library",
     lifespan=lifespan,
 )
+
+from . import reference_analysis
+reference_analysis.install(app)
 
 
 class RunRequest(BaseModel):
@@ -125,6 +130,38 @@ class VisualSearchRequest(BaseModel):
 
 class AssetActionRequest(BaseModel):
     force: bool = True
+
+
+def _sweep_stale_tempdirs() -> int:
+    """Remove orphaned per-job temp dirs left by interrupted runs.
+
+    Each video job downloads its original into ``tempfile.TemporaryDirectory``
+    (``gallery-metadata-*``), removed on exit — but a SIGKILL or container
+    restart mid-job orphans it. A fresh boot means no live jobs, so anything
+    matching the prefix is safe to delete.
+    """
+    import shutil
+    import tempfile
+
+    count = 0
+    tmp = Path(tempfile.gettempdir())
+    try:
+        entries = list(tmp.glob("gallery-metadata-*"))
+    except OSError as exc:
+        log.warning("temp sweep skipped: %s", exc)
+        return 0
+    for entry in entries:
+        try:
+            if entry.is_dir():
+                shutil.rmtree(entry, ignore_errors=True)
+            else:
+                entry.unlink(missing_ok=True)
+            count += 1
+        except OSError as exc:
+            log.warning("temp sweep could not remove %s: %s", entry, exc)
+    if count:
+        log.info("temp sweep removed %d stale job directorie(s)", count)
+    return count
 
 
 def _iso(epoch: float | None) -> str | None:
@@ -227,6 +264,14 @@ def status() -> dict[str, Any]:
             },
         },
     }
+
+
+@app.get("/api/failed")
+def failed(limit: int = 50) -> dict[str, Any]:
+    """Failed and dead assets with the error that stopped them. Powers the
+    console's failure details and the notifier's daytime gallery watch."""
+    _require_configured()
+    return {"failed": _store().failed_assets(limit)}
 
 
 @app.post("/api/sync")
@@ -376,9 +421,9 @@ def resume() -> dict[str, Any]:
 
 @app.get("/api/assets")
 def list_assets(
-    status_filter: Literal["pending", "processing", "done", "skipped", "failed", "dead"] | None = Query(
-        default=None, alias="status"
-    ),
+    status_filter: Literal[
+        "pending", "processing", "done", "skipped", "failed", "dead", "trashed"
+    ] | None = Query(default=None, alias="status"),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
 ) -> dict[str, Any]:

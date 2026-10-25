@@ -106,7 +106,14 @@ class TagVocabulary:
         return vectors
 
     # -- Immich tags -------------------------------------------------------
-    def ensure_tag(self, name: str) -> dict[str, Any]:
+    def ensure_tag(self, name: str) -> dict[str, Any] | None:
+        """Return the Immich tag for ``name``, creating it when missing.
+
+        Returns None when creation reports "already exists" but no matching
+        tag can be resolved (e.g. a hierarchical tag with the same name that
+        the flat vocabulary deliberately ignores). Callers skip that tag
+        instead of failing the whole asset.
+        """
         name = normalize(name)
         flat = self._load_tags()
         existing = flat.get(name)
@@ -119,11 +126,27 @@ class TagVocabulary:
                 raise
             flat = self._load_tags(force=True)
             existing = flat.get(name)
-            if not existing:
-                raise
-            return existing
+            if existing:
+                return existing
+            existing = self._find_any_tag(name)
+            if existing is not None:
+                return existing
+            log.warning("tag %r exists in Immich but is not resolvable; skipping", name)
+            return None
         flat[name] = created
         return created
+
+    def _find_any_tag(self, name: str) -> dict[str, Any] | None:
+        """Match ``name`` against every Immich tag, including hierarchical ones."""
+        try:
+            tags = self.immich.list_tags()
+        except ImmichError as exc:
+            log.warning("tag lookup failed for %r: %s", name, exc)
+            return None
+        for tag in tags:
+            if normalize(str(tag.get("name") or tag.get("value") or "")) == name:
+                return tag
+        return None
 
     # -- resolution --------------------------------------------------------
     def resolve(self, raw: str) -> str | None:
@@ -216,9 +239,18 @@ class TagVocabulary:
             if final and final not in resolved:
                 resolved.append(final)
 
-        refs = [self.ensure_tag(name) for name in resolved]
+        refs = []
+        skipped_conflict: list[str] = []
+        for name in resolved:
+            ref = self.ensure_tag(name)
+            if ref is None:
+                skipped_conflict.append(name)
+            else:
+                refs.append(ref)
         if refs:
             self.immich.tag_assets(asset_id, [str(ref["id"]) for ref in refs])
+        if skipped_conflict:
+            out.metadata["tags_skipped_conflict"] = skipped_conflict
         for name in resolved:
             self.store.vocabulary_bump(name)
         return resolved
