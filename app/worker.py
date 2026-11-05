@@ -145,7 +145,13 @@ class Worker:
             # GALLERY_AUTO_DRAIN=1 restores a continuously draining worker.
             if run_requested or runtime.get_bool("auto_drain", config.settings.auto_drain):
                 claimed = self.drain(run_limit or config.settings.batch_size)
-                self._sleep(config.settings.poll_seconds if claimed == 0 else min(5, config.settings.poll_seconds))
+                # Move straight on while assets are flowing, but do not poll the
+                # queue every ten seconds for hours on an idle library.
+                self._sleep(
+                    min(5, config.settings.poll_seconds)
+                    if claimed
+                    else config.settings.idle_drain_seconds
+                )
             else:
                 self._sleep(config.settings.poll_seconds)
 
@@ -271,17 +277,22 @@ class Worker:
 
     def drain(self, limit: int | None = None) -> int:
         limit = max(1, min(2000, limit or config.settings.batch_size))
-        run_id = self.store.start_run("drain", {"limit": limit})
-        self.state.batch_total = limit
-        self.state.batch_done = 0
         processed = 0
         failed = 0
         claimed = 0
+        run_id: int | None = None
         try:
             for _ in range(limit):
                 row = self.store.claim(max_attempts=config.settings.max_attempts)
                 if row is None:
                     break
+                if run_id is None:
+                    # Open the run row on the first claimed asset, not before: an
+                    # idle pass (continuous drain with an empty queue) must not
+                    # leave a zero-work row behind every few seconds.
+                    run_id = self.store.start_run("drain", {"limit": limit})
+                    self.state.batch_total = limit
+                    self.state.batch_done = 0
                 claimed += 1
                 self.state.current_asset = str(row["asset_id"])
                 try:
@@ -327,13 +338,14 @@ class Worker:
                     self.state.current_asset = None
                     self.state.batch_done = processed + failed
         finally:
-            self.state.last_drain_at = time.time()
-            self.state.batch_total = None
-            self.state.batch_done = 0
-            self.store.finish_run(
-                run_id,
-                processed=processed,
-                failed=failed,
-                detail={"limit": limit, "claimed": claimed},
-            )
+            if run_id is not None:
+                self.state.last_drain_at = time.time()
+                self.state.batch_total = None
+                self.state.batch_done = 0
+                self.store.finish_run(
+                    run_id,
+                    processed=processed,
+                    failed=failed,
+                    detail={"limit": limit, "claimed": claimed},
+                )
         return claimed

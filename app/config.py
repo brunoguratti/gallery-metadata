@@ -82,7 +82,13 @@ class Settings:
     batch_size: int = max(1, min(500, _int("GALLERY_BATCH_SIZE", 25)))
     max_attempts: int = max(1, min(20, _int("GALLERY_MAX_ATTEMPTS", 3)))
     poll_seconds: int = max(2, _int("GALLERY_POLL_SECONDS", 10))
+    # Continuous drain only. An empty pass sleeps this long instead of
+    # poll_seconds so an idle library is not polled every ten seconds.
+    idle_drain_seconds: int = max(10, _int("GALLERY_IDLE_DRAIN_SECONDS", 60))
     retry_base_seconds: int = max(30, _int("GALLERY_RETRY_BASE_SECONDS", 300))
+
+    # Finished run rows are pruned after this many days. 0 keeps them forever.
+    runs_retention_days: int = max(0, _int("GALLERY_RUNS_RETENTION_DAYS", 30))
 
     max_video_seconds: float = max(0.0, _float("GALLERY_MAX_VIDEO_SECONDS", 3600))
     video_frames: int = max(1, min(8, _int("GALLERY_VIDEO_FRAMES", 6)))

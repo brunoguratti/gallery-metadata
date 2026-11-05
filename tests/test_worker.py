@@ -223,6 +223,30 @@ class WorkerSyncTests(unittest.TestCase):
         self.assertIsNone(store.motions)
         self.assertIn("error", store.runs[-1]["finished"]["detail"])
 
+    def test_empty_drain_records_no_run(self) -> None:
+        store = DrainStore([])
+        worker = Worker(store, FakeImmich([]), FakeService(Outcome(status="skipped")))
+
+        claimed = worker.drain(5)
+
+        self.assertEqual(claimed, 0)
+        # An idle pass must not leave a zero-work row behind for every poll.
+        self.assertEqual(store.runs, [])
+        self.assertIsNone(worker.state.last_drain_at)
+        self.assertIsNone(worker.state.batch_total)
+
+    def test_drain_opens_one_run_row_on_the_first_claimed_asset(self) -> None:
+        store = DrainStore([{"asset_id": "asset-1"}, {"asset_id": "asset-2"}])
+        worker = Worker(store, FakeImmich([]), FakeService(Outcome(status="done")))
+
+        claimed = worker.drain(5)
+
+        self.assertEqual(claimed, 2)
+        self.assertEqual([run["kind"] for run in store.runs], ["drain"])
+        self.assertEqual(store.runs[0]["detail"], {"limit": 5})
+        self.assertEqual(store.runs[0]["finished"]["processed"], 2)
+        self.assertIsNotNone(worker.state.last_drain_at)
+
 
 if __name__ == "__main__":
     unittest.main()

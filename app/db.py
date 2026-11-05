@@ -21,6 +21,8 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
+from . import config
+
 log = logging.getLogger("gallery-metadata.db")
 
 _SCHEMA = Path(__file__).with_name("schema.sql").read_text(encoding="utf-8")
@@ -728,3 +730,16 @@ class Store:
                 """,
                 (discovered, processed, failed, Jsonb(detail or {}), run_id),
             )
+            days = config.settings.runs_retention_days
+            if days > 0:
+                # The console only reads the last few runs, so unbounded growth
+                # buys nothing. Open rows are never touched: a killed drain still
+                # needs its `interrupted` marker.
+                conn.execute(
+                    """
+                    DELETE FROM runs
+                    WHERE finished_at IS NOT NULL
+                      AND started_at < now() - make_interval(days => %s::int)
+                    """,
+                    (days,),
+                )

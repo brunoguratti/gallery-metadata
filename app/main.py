@@ -240,14 +240,19 @@ def status() -> dict[str, Any]:
             "tag_model": config.settings.tag_model,
             "summary_model": config.settings.summary_model,
             "whisper_model": config.settings.whisper_model,
-            "ai_language": config.settings.ai_language,
-            "auto_description": config.settings.auto_description,
-            "auto_tags": config.settings.auto_tags,
-            "auto_drain": config.settings.auto_drain,
+            "ai_language": runtime.get_str("ai_language", config.settings.ai_language),
+            "auto_description": runtime.get_bool("auto_description", config.settings.auto_description),
+            "auto_tags": runtime.get_bool("auto_tags", config.settings.auto_tags),
+            "auto_drain": runtime.get_bool("auto_drain", config.settings.auto_drain),
             "sync_interval_seconds": config.settings.sync_interval_seconds,
+            "idle_drain_seconds": config.settings.idle_drain_seconds,
+            "runs_retention_days": config.settings.runs_retention_days,
             "max_video_seconds": config.settings.max_video_seconds,
             "video_frames": config.settings.video_frames,
             "max_attempts": config.settings.max_attempts,
+            # Where each effective value above came from: a key here was set at
+            # runtime by the console and is not the environment default.
+            "overrides": runtime.overrides(),
             "geocode": {
                 "enabled": config.settings.geocode_enabled,
                 "url": config.settings.geocoder_url,
