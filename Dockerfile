@@ -1,17 +1,15 @@
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1 \
-    HF_HOME=/models/hf \
-    XDG_CACHE_HOME=/models/cache
+    PYTHONUNBUFFERED=1
 
 RUN useradd --system --no-create-home --shell /usr/sbin/nologin appuser \
-    && mkdir -p /srv /models/hf /models/cache \
-    && chown -R appuser /srv /models
+    && mkdir -p /srv \
+    && chown -R appuser /srv
 WORKDIR /srv
 
-# ffmpeg extracts a small mono wav for faster-whisper. faster-whisper decodes
-# via PyAV, but normalising the audio first keeps the model input predictable
+# ffmpeg extracts frames and a small mono wav. The wav goes to the lab's shared
+# whisper service; normalising the audio first keeps the model input predictable
 # across the many codecs found in phone videos.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ffmpeg \

@@ -1,8 +1,8 @@
 """Runtime configuration for the gallery metadata worker.
 
 Every value comes from the environment provided by ``compose/gallery/metadata.env``.
-The defaults are deliberately conservative: one job at a time, a small local
-Whisper model, and no writes to Immich until an API key and AI token exist.
+The defaults are deliberately conservative: one job at a time, a small
+Whisper model in the lab's local whisper service, and no writes to Immich until an API key and AI token exist.
 """
 
 from __future__ import annotations
@@ -55,6 +55,9 @@ class Settings:
     summary_model: str = _env("GALLERY_SUMMARY_MODEL", "command-a-plus-05-2026")
     ai_language: str = _env("GALLERY_AI_LANGUAGE", "en")
 
+    # Speech-to-text runs in the lab's shared `whisper` service (ai layer).
+    whisper_url: str = _env("WHISPER_URL", "http://whisper:8098").rstrip("/")
+    whisper_timeout_seconds: float = max(30.0, _float("WHISPER_TIMEOUT_SECONDS", 3600.0))
     whisper_model: str = _env("WHISPER_MODEL", "small")
     whisper_language: str = _env("WHISPER_LANGUAGE")
     whisper_beam: int = max(1, _int("WHISPER_BEAM", 1))
