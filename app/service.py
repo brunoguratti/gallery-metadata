@@ -70,10 +70,48 @@ class MetadataService:
         note = ", ".join(part for part in note_parts if part)
         try:
             image = self.immich.thumbnail(asset_id)
-            return self.gateway.describe_image(image, note=note), None
+            return self.gateway.describe_image(image, note=note, language=runtime.get_str("ai_language", config.settings.ai_language)), None
         except (ImmichError, GatewayError) as exc:
             log.warning("visual caption failed for %s: %s", asset_id, exc)
             return None, f"{type(exc).__name__}: {exc}"
+
+    def _maybe_translate(self, asset_id: str, description: str, out: Outcome) -> str:
+        """Translate an English description into the configured language.
+
+        The vision model only writes English, and the video summary path falls
+        back to English captions when the summary model is unavailable. The
+        local tag model translates; a failure keeps the English text instead
+        of failing the asset.
+        """
+        language = runtime.get_str("ai_language", config.settings.ai_language)
+        label = metadata.analysis_language(language)
+        if label == "English" or not description.strip():
+            return description
+        if out.metadata.get("summary_model") not in (None, "fallback"):
+            return description  # the summary model already wrote in the target language
+        try:
+            translated = self.gateway.chat_text(
+                [
+                    {
+                        "role": "system",
+                        "content": (
+                            f"Translate the following image description from English to {label}. "
+                            "Keep proper names, brand names and place names unchanged. "
+                            "Return only the translation, no quotes or explanations."
+                        ),
+                    },
+                    {"role": "user", "content": description},
+                ],
+                temperature=0.1,
+                max_tokens=1000,
+            ).strip()
+        except GatewayError as exc:
+            log.warning("description translation failed for %s: %s", asset_id, exc)
+            return description
+        if not translated:
+            return description
+        out.metadata["translated_from"] = "en"
+        return metadata.clamp_text(translated, config.settings.description_max_chars)
 
     def _transcript_from_source(
         self,
@@ -158,6 +196,7 @@ class MetadataService:
                     caption = self.gateway.describe_image(
                         path.read_bytes(),
                         note=f"{filename}, {stamp:.0f}s",
+                        language=runtime.get_str("ai_language", config.settings.ai_language),
                     )
                 except (GatewayError, OSError) as exc:
                     log.warning("frame caption failed for %s at %.1fs: %s", asset_id, stamp, exc)
@@ -444,6 +483,7 @@ class MetadataService:
         # The description is the single consolidated text. The tag model only
         # sees it as context; it does not write the description.
         description = metadata.clamp_text(caption, config.settings.description_max_chars)
+        description = self._maybe_translate(asset_id, description, out)
 
         # LLM only for tags (and transcript integration for videos)
         raw_text = ""

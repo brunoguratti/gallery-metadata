@@ -4,9 +4,9 @@ import json
 import unittest
 from unittest.mock import patch
 
-from app import config
+from app import config, runtime
 from app.gateway import GatewayError
-from app.service import MetadataService
+from app.service import MetadataService, Outcome
 
 
 class FakeStore:
@@ -121,7 +121,7 @@ class FakeGateway:
         self.chat_models: list[str | None] = []
         self.json_models: list[str | None] = []
 
-    def describe_image(self, image: bytes, *, note: str = "", model: str | None = None) -> str:
+    def describe_image(self, image: bytes, *, note: str = "", model: str | None = None, **kwargs) -> str:
         self.vision_notes.append(note)
         if note and note.rstrip().endswith("s"):
             return f"A frame from {note}."
@@ -487,7 +487,7 @@ class VideoContinuityTests(unittest.TestCase):
 
     def test_unbacked_citation_is_rewritten_once(self) -> None:
         class CaptionGateway(FakeGateway):
-            def describe_image(self, image, *, note="", model=None):
+            def describe_image(self, image, *, note="", model=None, **kwargs):
                 captions = [
                     "A woman in a red shirt stands by the sink.",
                     "A woman in a red shirt holds a tray.",
@@ -562,6 +562,31 @@ class VideoContinuityTests(unittest.TestCase):
         )
         self.assertIn("ledger_error", outcome.metadata)
         self.assertEqual(outcome.metadata["summary_model"], config.settings.summary_model)
+
+
+    def test_description_translated_when_language_is_not_english(self) -> None:
+        calls: list[str] = []
+
+        class PTGateway(FakeGateway):
+            def chat_text(self, messages, *, model=None, **kwargs):  # noqa: ANN001, ANN002, ANN003
+                calls.append(messages[0]["content"])
+                return "Uma família caminhando pelo parque."
+
+        service = MetadataService(FakeStore(), FakeImmich(_asset("t-pt")), PTGateway('{"tags":[]}'))
+        with patch.dict(runtime._overrides, {"ai_language": "pt-br"}):  # noqa: SLF001
+            out = Outcome()
+            result = service._maybe_translate("t-pt", "A family walking through the park.", out)
+        self.assertEqual(result, "Uma família caminhando pelo parque.")
+        self.assertEqual(out.metadata.get("translated_from"), "en")
+        self.assertTrue(any("Brazilian Portuguese" in system for system in calls))
+
+    def test_description_not_translated_from_summary_model(self) -> None:
+        service = MetadataService(FakeStore(), FakeImmich(_asset("t-sum")), FakeGateway('{"tags":[]}'))
+        with patch.dict(runtime._overrides, {"ai_language": "pt-br"}):  # noqa: SLF001
+            out = Outcome(metadata={"summary_model": "some-summary-model"})
+            result = service._maybe_translate("t-sum", "A family walking through the park.", out)
+        self.assertEqual(result, "A family walking through the park.")
+        self.assertNotIn("translated_from", out.metadata)
 
 
 if __name__ == "__main__":
