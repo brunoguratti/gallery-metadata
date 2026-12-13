@@ -25,7 +25,9 @@ CREATE TABLE IF NOT EXISTS assets (
     transcript_language  text,
     duration_s           double precision,
     tags                 jsonb NOT NULL DEFAULT '[]'::jsonb,
+    tags_pending         jsonb,
     place_tags           jsonb NOT NULL DEFAULT '[]'::jsonb,
+    place_tags_pending   jsonb,
     metadata             jsonb NOT NULL DEFAULT '{}'::jsonb,
     processed_at         timestamptz,
     created_at           timestamptz NOT NULL DEFAULT now(),
@@ -34,6 +36,8 @@ CREATE TABLE IF NOT EXISTS assets (
 
 -- Added after the first release, so keep it idempotent for existing databases.
 ALTER TABLE assets ADD COLUMN IF NOT EXISTS place_tags jsonb NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE assets ADD COLUMN IF NOT EXISTS tags_pending jsonb;
+ALTER TABLE assets ADD COLUMN IF NOT EXISTS place_tags_pending jsonb;
 -- The motion clip a Live Photo links to (only set on the still image). The clip
 -- itself is an Immich internal and must never be described on its own.
 ALTER TABLE assets ADD COLUMN IF NOT EXISTS live_photo_video_id text;

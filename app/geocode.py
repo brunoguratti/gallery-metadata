@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Callable
 from typing import Any
 
 import httpx
@@ -174,8 +175,16 @@ class Geocoder:
         if self.store is not None:
             cached = self.store.geocode_cache_get(key)
             if cached is not None:
-                self._memo[key] = cached
-                return cached
+                cached_pairs, payload = cached
+                pairs = (
+                    to_place_tags(payload, fields=self.fields)
+                    if payload is not None
+                    else cached_pairs
+                )
+                self._memo[key] = pairs
+                if payload is not None:
+                    self.store.geocode_cache_put(key, pairs, payload)
+                return pairs
         payload = self._fetch(lat, lon)
         if payload is None:
             # Remember the failure for this process only; a transient error must
@@ -323,9 +332,8 @@ class PlaceTags:
             try:
                 self.immich.untag_assets(str(tag["id"]), [asset_id])
             except ImmichError as exc:
-                log.warning(
-                    "could not detach place tag %s/%s from %s: %s", pair[0], pair[1], asset_id, exc
-                )
+                if exc.status != 404:
+                    raise
 
     def apply(
         self,
@@ -333,11 +341,8 @@ class PlaceTags:
         pairs: list[Any],
         *,
         previous: list[Any] | None = None,
+        before_apply: Callable[[list[list[str]]], None] | None = None,
     ) -> list[list[str]]:
-        if previous:
-            self._detach(asset_id, previous)
-        if not pairs:
-            return []
         ids: list[str] = []
         applied: list[list[str]] = []
         for value in pairs:
@@ -349,6 +354,12 @@ class PlaceTags:
                 continue
             ids.append(str(tag["id"]))
             applied.append([pair[0], pair[1]])
+        # Journal intent before changing an asset's associations so a retry
+        # can finish an interrupted place-tag replacement.
+        if before_apply:
+            before_apply(applied)
+        if previous:
+            self._detach(asset_id, previous)
         if ids:
             self.immich.tag_assets(asset_id, ids)
         return applied

@@ -80,12 +80,19 @@ class ToPlaceTagsTests(unittest.TestCase):
 
 
 class _FakeStore:
-    def __init__(self, cached: list[list[str]] | None = None) -> None:
+    def __init__(
+        self,
+        cached: list[list[str]] | None = None,
+        payload: dict[str, Any] | None = None,
+    ) -> None:
         self.cached = cached
+        self.payload = payload
         self.put: list[tuple[str, list[list[str]]]] = []
 
-    def geocode_cache_get(self, coord: str) -> list[list[str]] | None:
-        return self.cached
+    def geocode_cache_get(
+        self, coord: str
+    ) -> tuple[list[list[str]], dict[str, Any] | None] | None:
+        return (self.cached, self.payload) if self.cached is not None else None
 
     def geocode_cache_put(self, coord: str, pairs: list[list[str]], payload: Any) -> None:
         self.put.append((coord, pairs))
@@ -121,6 +128,24 @@ class GeocoderTests(unittest.TestCase):
         geocoder = self._geocoder(store=store)
         geocoder._fetch = lambda lat, lon: self.fail("network must not be used")  # type: ignore[assignment]
         self.assertEqual(geocoder.reverse(43.65, -79.38), [["street", "Queen St W"]])
+        geocoder.close()
+
+    def test_recomputes_cached_pairs_when_enabled_fields_change(self) -> None:
+        payload = {
+            "name": "High Park",
+            "category": "leisure",
+            "address": {"road": "Bloor St W", "city": "Toronto"},
+        }
+        store = _FakeStore(cached=[["place", "High Park"]], payload=payload)
+        geocoder = self._geocoder(store=store)
+        geocoder.fields["city"] = True
+        geocoder._fetch = lambda lat, lon: self.fail("cached payload should be reused")  # type: ignore[assignment]
+
+        self.assertEqual(
+            geocoder.reverse(43.65, -79.38),
+            [["place", "High Park"], ["street", "Bloor St W"], ["city", "Toronto"]],
+        )
+        self.assertEqual(store.put[-1][1][-1], ["city", "Toronto"])
         geocoder.close()
 
     def test_writes_through_to_cache(self) -> None:

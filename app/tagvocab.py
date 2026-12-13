@@ -16,6 +16,7 @@ from __future__ import annotations
 import logging
 import math
 import re
+from collections.abc import Callable
 from typing import Any
 
 from . import config, metadata, runtime
@@ -218,7 +219,8 @@ class TagVocabulary:
             try:
                 self.immich.untag_assets(str(tag["id"]), [asset_id])
             except ImmichError as exc:
-                log.warning("could not detach tag %s from %s: %s", name, asset_id, exc)
+                if exc.status != 404:
+                    raise
 
     def apply(
         self,
@@ -226,12 +228,9 @@ class TagVocabulary:
         raw_tags: list[str],
         *,
         previous_tags: list[str] | None = None,
+        before_apply: Callable[[list[str]], None] | None = None,
     ) -> list[str]:
         cleaned = metadata.sanitize_tags(raw_tags, limit=runtime.get_int("max_tags", config.settings.max_tags))
-        if previous_tags:
-            self._detach(asset_id, previous_tags)
-        if not cleaned:
-            return []
         # One fresh vocabulary view per asset.
         self._aliases = None
         self._vectors = None
@@ -243,7 +242,8 @@ class TagVocabulary:
             if final and final not in resolved:
                 resolved.append(final)
 
-        refs = []
+        refs: list[dict[str, Any]] = []
+        applied: list[str] = []
         skipped_conflict: list[str] = []
         for name in resolved:
             ref = self.ensure_tag(name)
@@ -251,10 +251,19 @@ class TagVocabulary:
                 skipped_conflict.append(name)
             else:
                 refs.append(ref)
+                applied.append(name)
+
+        # Persist intent before changing any asset/tag associations. If this
+        # process dies midway, the next attempt can reconcile both the old and
+        # intended tag sets instead of leaving orphaned AI assignments.
+        if before_apply:
+            before_apply(applied)
+        if previous_tags:
+            self._detach(asset_id, previous_tags)
         if refs:
             self.immich.tag_assets(asset_id, [str(ref["id"]) for ref in refs])
         if skipped_conflict:
             log.warning("tags skipped (unresolvable in Immich): %s", skipped_conflict)
-        for name in resolved:
+        for name in applied:
             self.store.vocabulary_bump(name)
-        return resolved
+        return applied

@@ -105,16 +105,29 @@ class ImmichClient:
                 "withDeleted": False,
             }
             data = self._request("POST", "/api/search/metadata", json=payload).json()
-            assets = data.get("assets") or {}
-            items = assets.get("items") or []
+            if not isinstance(data, dict) or not isinstance(data.get("assets"), dict):
+                raise ImmichError("Immich inventory response is missing the assets object")
+            assets = data["assets"]
+            items = assets.get("items")
+            if not isinstance(items, list):
+                raise ImmichError("Immich inventory response is missing the assets.items list")
             yield from items
+            if "nextPage" not in assets:
+                raise ImmichError("Immich inventory response is missing assets.nextPage")
             next_page = assets.get("nextPage")
-            if not next_page:
+            if next_page is None:
                 return
+            if isinstance(next_page, bool):
+                raise ImmichError(f"Immich returned invalid inventory nextPage: {next_page!r}")
             try:
-                page = int(next_page)
+                next_page_number = int(next_page)
             except (TypeError, ValueError):
-                return
+                raise ImmichError(f"Immich returned invalid inventory nextPage: {next_page!r}") from None
+            if next_page_number <= page:
+                raise ImmichError(
+                    f"Immich returned non-advancing inventory nextPage: {next_page_number}"
+                )
+            page = next_page_number
 
     def thumbnail(self, asset_id: str) -> bytes:
         response = self._request(

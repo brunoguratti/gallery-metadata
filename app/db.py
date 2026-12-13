@@ -353,6 +353,7 @@ class Store:
         metadata: dict[str, Any] | None = None,
         place_tags: list[Any] | None = None,
     ) -> None:
+        place_tags_value = Jsonb(place_tags) if place_tags is not None else None
         with self.pool.connection() as conn:
             conn.execute(
                 """
@@ -363,7 +364,9 @@ class Store:
                     generated_description = %s,
                     description_written = COALESCE(%s, description_written),
                     tags = %s,
+                    tags_pending = NULL,
                     place_tags = COALESCE(%s, place_tags),
+                    place_tags_pending = CASE WHEN %s THEN NULL ELSE place_tags_pending END,
                     transcript = %s,
                     transcript_language = %s,
                     duration_s = %s,
@@ -380,7 +383,8 @@ class Store:
                     generated_description,
                     description_written,
                     Jsonb(tags),
-                    Jsonb(place_tags) if place_tags is not None else None,
+                    place_tags_value,
+                    place_tags is not None,
                     transcript,
                     transcript_language,
                     duration_s,
@@ -628,6 +632,14 @@ class Store:
                 (Jsonb(tags), asset_id),
             )
 
+    def set_pending_tags(self, asset_id: str, tags: list[str]) -> None:
+        """Journal the desired Immich tags before changing asset associations."""
+        with self.pool.connection() as conn:
+            conn.execute(
+                "UPDATE assets SET tags_pending = %s, updated_at = now() WHERE asset_id = %s",
+                (Jsonb(tags), asset_id),
+            )
+
     def clear_tag_vocabulary(self) -> None:
         with self.pool.connection() as conn:
             conn.execute("DELETE FROM tag_vocabulary")
@@ -658,6 +670,14 @@ class Store:
                 (Jsonb(place_tags), asset_id),
             )
 
+    def set_pending_place_tags(self, asset_id: str, place_tags: list[Any]) -> None:
+        """Journal the desired place tags before changing asset associations."""
+        with self.pool.connection() as conn:
+            conn.execute(
+                "UPDATE assets SET place_tags_pending = %s, updated_at = now() WHERE asset_id = %s",
+                (Jsonb(place_tags), asset_id),
+            )
+
     def assets_for_geocode(self, *, limit: int = 0, only_missing: bool = True) -> list[dict[str, Any]]:
         """Assets to (re)geocode, newest first. Never touches ``processing`` rows."""
         sql = "SELECT asset_id, place_tags FROM assets WHERE status <> 'processing'"
@@ -671,10 +691,12 @@ class Store:
         with self.pool.connection() as conn:
             return conn.execute(sql, params).fetchall()
 
-    def geocode_cache_get(self, coord: str) -> list[list[str]] | None:
+    def geocode_cache_get(
+        self, coord: str
+    ) -> tuple[list[list[str]], dict[str, Any] | None] | None:
         with self.pool.connection() as conn:
             row = conn.execute(
-                "SELECT pairs FROM geocode_cache WHERE coord = %s", (coord,)
+                "SELECT pairs, payload FROM geocode_cache WHERE coord = %s", (coord,)
             ).fetchone()
         if not row:
             return None
@@ -686,7 +708,18 @@ class Store:
                 return None
         if not isinstance(pairs, list):
             return None
-        return [[str(pair[0]), str(pair[1])] for pair in pairs if isinstance(pair, list | tuple) and len(pair) == 2]
+        normalized = [
+            [str(pair[0]), str(pair[1])]
+            for pair in pairs
+            if isinstance(pair, list | tuple) and len(pair) == 2
+        ]
+        payload = row.get("payload")
+        if isinstance(payload, str):
+            try:
+                payload = json.loads(payload)
+            except (TypeError, ValueError):
+                payload = None
+        return normalized, payload if isinstance(payload, dict) else None
 
     def geocode_cache_put(
         self, coord: str, pairs: list[list[str]], payload: dict[str, Any] | None

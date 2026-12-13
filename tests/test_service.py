@@ -15,6 +15,14 @@ class FakeStore:
         self.vectors: dict[str, list[float]] = {}
         self.uses: dict[str, int] = {}
         self.motion_ids: set[str] = set()
+        self.pending_tags: list[str] | None = None
+        self.pending_place_tags: list[list[str]] | None = None
+
+    def set_pending_tags(self, asset_id: str, tags: list[str]) -> None:
+        self.pending_tags = list(tags)
+
+    def set_pending_place_tags(self, asset_id: str, tags: list[list[str]]) -> None:
+        self.pending_place_tags = [list(pair) for pair in tags]
 
     def is_live_photo_motion(self, asset_id: str) -> bool:
         return asset_id in self.motion_ids
@@ -64,9 +72,13 @@ class FakeImmich:
         self.detached: list[tuple[str, list[str]]] = []
         self.updated: list[tuple[str, str]] = []
         self.fetched: list[str] = []
+        self.asset_reads: list[dict] = []
+        self.fail_update_description_once = False
 
     def get_asset(self, asset_id: str) -> dict:
         self.fetched.append(asset_id)
+        if self.asset_reads:
+            return self.asset_reads.pop(0)
         return self.asset
 
     def thumbnail(self, asset_id: str) -> bytes:
@@ -88,6 +100,9 @@ class FakeImmich:
         self.detached.append((tag_id, asset_ids))
 
     def update_description(self, asset_id: str, description: str) -> dict:
+        if self.fail_update_description_once:
+            self.fail_update_description_once = False
+            raise RuntimeError("simulated description write failure")
         self.updated.append((asset_id, description))
         return {**self.asset, "description": description, "updatedAt": "2026-01-02T00:00:00Z"}
 
@@ -258,7 +273,7 @@ class ServiceTests(unittest.TestCase):
 
         self.assertEqual(outcome.status, "done")
         self.assertEqual(outcome.description_written, "A family walking through a park.")
-        self.assertEqual(immich.fetched, ["asset-still"])
+        self.assertEqual(immich.fetched, ["asset-still", "asset-still"])
 
     def test_never_overwrites_human_description(self) -> None:
         store = FakeStore()
@@ -273,6 +288,109 @@ class ServiceTests(unittest.TestCase):
         self.assertIsNone(outcome.description_written)
         self.assertEqual(immich.updated, [])
         self.assertEqual(outcome.metadata["description_action"], "skip")
+
+    def test_rechecks_description_before_write(self) -> None:
+        store = FakeStore()
+        initial = _asset("asset-race")
+        latest = _asset("asset-race", description="Added by a human during analysis.")
+        immich = FakeImmich(initial)
+        immich.asset_reads = [initial, latest]
+        service = MetadataService(
+            store,
+            immich,
+            FakeGateway('{"description":"Generated.","tags":[]}'),
+        )
+
+        outcome = service.process({"asset_id": "asset-race", "description_written": None})
+
+        self.assertEqual(outcome.metadata["description_action"], "skip")
+        self.assertEqual(immich.updated, [])
+
+    def test_failed_tag_update_is_journaled_and_reconciled_on_retry(self) -> None:
+        store = FakeStore()
+        asset = _asset("asset-retry")
+        immich = FakeImmich(
+            asset,
+            tags=[
+                {"id": "tag-old", "name": "old", "value": "old"},
+                {"id": "tag-stale", "name": "stale", "value": "stale"},
+            ],
+        )
+        immich.fail_update_description_once = True
+        service = MetadataService(
+            store,
+            immich,
+            FakeGateway('{"description":"Generated.","tags":["park"]}'),
+        )
+        row = {
+            "asset_id": "asset-retry",
+            "tags": ["old"],
+            "tags_pending": None,
+            "description_written": None,
+        }
+
+        with self.assertRaises(RuntimeError):
+            service.process(row)
+
+        self.assertEqual(store.pending_tags, ["park"])
+        retry_row = {**row, "tags_pending": store.pending_tags}
+        service.process(retry_row)
+        detached_ids = [tag_id for tag_id, _ in immich.detached]
+        self.assertIn("tag-old", detached_ids)
+        self.assertIn("tag-park", detached_ids)
+        self.assertEqual(store.pending_tags, ["park"])
+
+    def test_auto_tags_off_keeps_record_of_applied_tags(self) -> None:
+        store = FakeStore()
+        immich = FakeImmich(_asset("asset-tags-off"))
+        service = MetadataService(
+            store,
+            immich,
+            FakeGateway('{"description":"Generated.","tags":["new suggestion"]}'),
+        )
+        with patch("app.service.runtime.get_bool", side_effect=lambda key, default: False if key == "auto_tags" else default):
+            outcome = service.process(
+                {
+                    "asset_id": "asset-tags-off",
+                    "tags": ["previously applied"],
+                    "description_written": None,
+                }
+            )
+
+        self.assertEqual(outcome.tags, ["previously applied"])
+        self.assertEqual(immich.attached, [])
+        self.assertEqual(outcome.metadata["tags_generated"], ["new suggestion"])
+
+    def test_geocoder_outage_preserves_existing_place_tags(self) -> None:
+        asset = _asset("asset-geocode")
+        asset["exifInfo"].update({"latitude": 43.65, "longitude": -79.38})
+        immich = FakeImmich(
+            asset,
+            tags=[
+                {"id": "place-root", "name": "place"},
+                {"id": "old-place", "name": "Old Park", "parentId": "place-root"},
+            ],
+        )
+        service = MetadataService(
+            FakeStore(),
+            immich,
+            FakeGateway('{"description":"Generated.","tags":[]}'),
+        )
+        service.geocoder.enabled = True
+        service.geocoder.user_agent = "gallery-metadata-test/1.0"
+        service.geocoder.reverse = lambda lat, lon: None  # type: ignore[method-assign]
+
+        outcome = service.process(
+            {
+                "asset_id": "asset-geocode",
+                "place_tags": [["place", "Old Park"]],
+                "description_written": None,
+            }
+        )
+
+        self.assertEqual(immich.detached, [])
+        self.assertIsNone(outcome.place_tags)
+        self.assertIn("geocode_error", outcome.metadata)
 
     def test_video_uses_frames_plus_transcript_and_replaces_tags(self) -> None:
         asset = _asset("asset-video")
@@ -358,7 +476,7 @@ class ServiceTests(unittest.TestCase):
                 ]
 
         vocab = TagVocabulary(FakeStore(), ConflictImmich(_asset("a2")), FakeGateway('{"tags":[]}'))
-        self.assertEqual(vocab.apply("a2", ["forest"]), ["forest"])
+        self.assertEqual(vocab.apply("a2", ["forest"]), [])
 
     def test_video_falls_back_when_summary_model_fails(self) -> None:
         class FailingSummaryGateway(FakeGateway):

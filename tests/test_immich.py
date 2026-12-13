@@ -53,6 +53,34 @@ class ImmichClientTests(unittest.TestCase):
         self.assertEqual(seen_pages, [1, 2])
         client.close()
 
+    def test_invalid_next_page_fails_instead_of_truncating_inventory(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                json={
+                    "assets": {
+                        "items": [{"id": "a", "type": "IMAGE"}],
+                        "nextPage": "not-a-page",
+                    }
+                },
+            )
+
+        http = httpx.Client(transport=httpx.MockTransport(handler), base_url="http://immich")
+        client = ImmichClient("http://immich", "secret", client=http)
+        with self.assertRaisesRegex(ImmichError, "invalid inventory nextPage"):
+            list(client.iter_inventory())
+        client.close()
+
+    def test_missing_inventory_page_marker_fails(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json={"assets": {"items": [{"id": "a", "type": "IMAGE"}]}})
+
+        http = httpx.Client(transport=httpx.MockTransport(handler), base_url="http://immich")
+        client = ImmichClient("http://immich", "secret", client=http)
+        with self.assertRaisesRegex(ImmichError, "missing assets.nextPage"):
+            list(client.iter_inventory())
+        client.close()
+
     def test_inventory_includes_hidden_assets_for_worker_classification(self) -> None:
         def handler(request: httpx.Request) -> httpx.Response:
             return httpx.Response(

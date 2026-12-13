@@ -33,6 +33,19 @@ def _previous_place_tags(row: dict[str, Any]) -> list[Any]:
     return value if isinstance(value, list) else []
 
 
+def _pending_place_tags(row: dict[str, Any]) -> list[Any]:
+    value = row.get("place_tags_pending")
+    return value if isinstance(value, list) else []
+
+
+def _tag_names(value: Any) -> list[str]:
+    return [str(tag) for tag in value if str(tag)] if isinstance(value, list) else []
+
+
+def _unique(values: list[str]) -> list[str]:
+    return list(dict.fromkeys(values))
+
+
 @dataclass
 class Outcome:
     status: str = "done"
@@ -389,8 +402,17 @@ class MetadataService:
         """
         asset_id = str(asset["id"])
         gps = asset_gps(asset)
+        previous = _previous_place_tags(row) + _pending_place_tags(row)
         if gps is None:
-            out.place_tags = []
+            if previous:
+                out.place_tags = self.places.apply(
+                    asset_id,
+                    [],
+                    previous=previous,
+                    before_apply=lambda desired: self.store.set_pending_place_tags(asset_id, desired),
+                )
+            else:
+                out.place_tags = []
             return
         lat, lon = gps
         try:
@@ -399,9 +421,19 @@ class MetadataService:
             log.warning("geocoding failed for %s: %s", asset_id, exc)
             out.metadata["geocode_error"] = f"{type(exc).__name__}: {exc}"
             return
+        if pairs is None:
+            # A transient lookup failure is not an empty result: keep the
+            # existing place tags and retry on the next processing pass.
+            out.metadata["geocode_error"] = "geocoder lookup failed"
+            return
         out.metadata["geocode"] = {"lat": lat, "lon": lon, "count": len(pairs or [])}
         try:
-            applied = self.places.apply(asset_id, pairs or [], previous=_previous_place_tags(row))
+            applied = self.places.apply(
+                asset_id,
+                pairs,
+                previous=previous,
+                before_apply=lambda desired: self.store.set_pending_place_tags(asset_id, desired),
+            )
         except Exception as exc:  # noqa: BLE001 — tags are best-effort too
             log.warning("place tagging failed for %s: %s", asset_id, exc)
             out.metadata["geocode_error"] = f"{type(exc).__name__}: {exc}"
@@ -509,15 +541,30 @@ class MetadataService:
         out.generated_description = description
         out.tags = tags
 
-        if runtime.get_bool("auto_tags", config.settings.auto_tags):
-            previous_tags = [str(tag) for tag in (row.get("tags") or []) if str(tag)]
-            out.tags = self.tags.apply(asset_id, tags, previous_tags=previous_tags)
-            out.metadata["tags_applied"] = out.tags
-            if previous_tags:
-                out.metadata["tags_replaced"] = previous_tags
-        elif tags:
-            out.metadata["tags_generated"] = tags
-            out.metadata["tags_skipped"] = "GALLERY_AUTO_TAGS is off"
+        previous_tags = _tag_names(row.get("tags"))
+        pending_tags = _tag_names(row.get("tags_pending"))
+        auto_tags = runtime.get_bool("auto_tags", config.settings.auto_tags)
+        if auto_tags or row.get("tags_pending") is not None:
+            tags_to_apply = tags if auto_tags else previous_tags
+            out.tags = self.tags.apply(
+                asset_id,
+                tags_to_apply,
+                previous_tags=_unique(previous_tags + pending_tags),
+                before_apply=lambda desired: self.store.set_pending_tags(asset_id, desired),
+            )
+            if auto_tags:
+                out.metadata["tags_applied"] = out.tags
+                if previous_tags:
+                    out.metadata["tags_replaced"] = previous_tags
+            else:
+                out.metadata["tags_reconciled"] = "previous interrupted tag update"
+        else:
+            # The DB field tracks associations made by this worker, not tags
+            # suggested while automatic writes are disabled.
+            out.tags = previous_tags
+            if tags:
+                out.metadata["tags_generated"] = tags
+                out.metadata["tags_skipped"] = "GALLERY_AUTO_TAGS is off"
 
         if self.geocoder.configured:
             self._geocode(asset, row, out)
@@ -528,6 +575,16 @@ class MetadataService:
             row.get("description_written"),
             enabled=runtime.get_bool("auto_description", config.settings.auto_description),
         )
+        if action == "write":
+            # Analysis can take minutes for a video. Re-read just before the
+            # write so a human description added during that time wins.
+            latest_asset = self.immich.get_asset(asset_id)
+            action = metadata.description_action(
+                metadata.asset_description(latest_asset),
+                description,
+                row.get("description_written"),
+                enabled=runtime.get_bool("auto_description", config.settings.auto_description),
+            )
         out.metadata["description_action"] = action
         if action == "write":
             updated = self.immich.update_description(asset_id, description)
